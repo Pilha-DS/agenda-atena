@@ -202,11 +202,20 @@ object AtenaSyncLocal {
         val setup = fetchSetup()
         val loopback = setup.loopbackUrl.ifBlank { ATENA_SYNC_LOOPBACK }
         if (config.agendaSyncConfigured && isLocalDaemon(config.agendaSyncUrl)) {
+            // The daemon mints a new pairing token when its database is
+            // recreated. A stale token would keep Agenda on 401 forever, and
+            // the setup endpoint is loopback-only, so adopting it is safe.
+            val adopted = if (setup.token.isNotBlank() && setup.token != config.agendaSyncToken) {
+                config.agendaSyncToken = setup.token
+                true
+            } else {
+                false
+            }
             runCatching {
                 registerAgendaInstance(config)
                 if (busMessagingActive(config)) ensurePeerGrants(config)
             }
-            return false
+            return adopted
         }
         if (config.agendaSyncConfigured && !isLocalDaemon(config.agendaSyncUrl)) {
             runCatching {
