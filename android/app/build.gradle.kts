@@ -147,6 +147,10 @@ dependencies {
     implementation(libs.androidx.print)
     implementation(libs.bundles.room)
     implementation(libs.androidx.work.runtime.ktx)
+    // Atena Protocol v1 (embedded, service and hub) shipped from atena-sdk;
+    // locally with `cd atena-sdk && ./gradlew publishToMavenLocal`.
+    implementation("com.openappslabs.atena:atena-sdk-core:0.2.0")
+    implementation("com.openappslabs.atena:atena-sdk-android:0.2.0")
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)

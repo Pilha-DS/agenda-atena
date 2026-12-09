@@ -17,16 +17,25 @@
 package com.openappslabs.agenda.platform
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
@@ -57,7 +66,8 @@ import javax.swing.Timer
  * once and only hidden, so the second toast does not pay for building a
  * Compose scene — and it is not focusable, so showing a toast never steals the
  * focus (which would make the agenda hide itself, thinking the user clicked
- * outside).
+ * outside). Cards that carry buttons are the exception: they are focusable so
+ * a click is delivered reliably, but still never request the focus.
  *
  * The window is **opaque** and rounded through `setShape`: a transparent
  * `JWindow` painted by a `ComposePanel` does not composite correctly in Plasma
@@ -76,6 +86,8 @@ object AgendaToasts {
 
     private const val WIDTH_DP = 340
     private const val HEIGHT_DP = 88
+    /** Extra room for the row of buttons of an interactive notification. */
+    private const val ACTIONS_DP = 34
     private const val MARGIN_DP = 16
     private const val CORNER_DP = 10
     private const val BAR_DP = 2
@@ -84,10 +96,23 @@ object AgendaToasts {
     private const val FADE_STEP_MS = 60
     private const val FADE_STEPS = 3
 
+    /** The card does not leave under the pointer: it gets this much time back. */
+    private const val RESUME_MS = 1_500L
+
     private val content = mutableStateOf<ToastContent?>(null)
 
     /** How much of the visible time is left, 1 → 0, drawn as the thin bar. */
     private val progress = mutableFloatStateOf(1f)
+
+    /**
+     * Whether the pointer rests on the card, as Compose sees it (the
+     * `hoverable` modifier on the root box). It is not polled from `MouseInfo`:
+     * in a Wayland session Compose runs through XWayland and `MouseInfo` keeps
+     * reporting the last place the pointer was over an X11 surface, so a card
+     * the pointer had already left stayed "hovered" and the countdown froze
+     * for good.
+     */
+    private val hovering = mutableStateOf(false)
 
     /** AWT is single threaded: everything below only runs on the event thread. */
     private var window: JWindow? = null
@@ -95,23 +120,84 @@ object AgendaToasts {
     private var countdown: Timer? = null
     private var fadeTimer: Timer? = null
 
-    fun show(title: String, body: String, urgent: Boolean = false): Boolean {
-        if (GraphicsEnvironment.isHeadless()) {
-            return DesktopNotifier.send(title, body, urgent)
-        }
+    /** What is left of the current toast and what it started with, in ms. */
+    private var remainingMs = 0L
+    private var totalMs = 0L
 
-        val colors = readKdeColors(Xdg.kdeGlobalsFile)
-        val toast = ToastContent(
+    /** When the countdown last ran, so a late tick does not add time. */
+    private var lastTickAt = 0L
+
+    /** Buttons of an app-owned notification (the event alarm's "stop"). */
+    private var localAction: ((String) -> Unit)? = null
+
+    /** A toast from a script (`agenda-toast`), with no id and no buttons. */
+    fun show(title: String, body: String, urgent: Boolean = false): Boolean = enqueue(
+        ToastNotification(
+            id = 0,
             title = title.trim(),
             body = body.trim(),
             urgent = urgent,
-            colors = colors
+            timeoutMs = VISIBLE_MS,
+            actions = emptyList()
         )
+    )
+
+    /** A notification from the session server: it has an id and may have buttons. */
+    fun show(notification: ToastNotification): Boolean = enqueue(notification)
+
+    /**
+     * A locally created notification whose buttons are handled here.
+     *
+     * The session server's buttons go back to it through the spool; an alarm
+     * the app raised itself has nobody to answer to, so the action is a plain
+     * callback.
+     */
+    fun show(notification: ToastNotification, onAction: (String) -> Unit): Boolean {
+        localAction = onAction
+        return enqueue(notification)
+    }
+
+    private fun enqueue(notification: ToastNotification): Boolean {
+        // Do Not Disturb is a session decision, not a preference of one app:
+        // it silences the agenda's own reminders too, not only what the server
+        // forwards. The server already filters, but a flag turned on between
+        // the two checks still has to win.
+        if (DndFlag.isEnabled()) {
+            if (notification.id > 0) {
+                NotificationSpool.report(
+                    notification.id,
+                    NotificationRequests.CLOSED_KEY,
+                    "expired"
+                )
+            }
+            return true
+        }
+        if (GraphicsEnvironment.isHeadless()) {
+            if (notification.id > 0) {
+                // Going back to `notify-send` here would come right back to
+                // the server that called us: there is simply no screen.
+                NotificationSpool.report(
+                    notification.id,
+                    NotificationRequests.CLOSED_KEY,
+                    "expired"
+                )
+                return true
+            }
+            return DesktopNotifier.send(notification.title, notification.body, notification.urgent)
+        }
         SwingUtilities.invokeLater {
-            runCatching { present(toast) }
+            runCatching { present(notification) }
                 .onFailure {
                     System.err.println("agenda: toast failed: $it")
-                    DesktopNotifier.send(title, body, urgent)
+                    if (notification.id > 0) {
+                        NotificationSpool.report(
+                            notification.id,
+                            NotificationRequests.CLOSED_KEY,
+                            "expired"
+                        )
+                    } else {
+                        DesktopNotifier.send(notification.title, notification.body, notification.urgent)
+                    }
                 }
         }
         return true
@@ -130,15 +216,24 @@ object AgendaToasts {
         }
     }
 
-    private fun present(toast: ToastContent) {
+    private fun present(notification: ToastNotification) {
         val toastWindow = window ?: createWindow().also { window = it }
+
+        // The card being replaced will not be seen anymore; the server is told
+        // so, instead of waiting for its own timeout.
+        content.value?.takeIf { it.id > 0 }?.let {
+            NotificationSpool.report(it.id, NotificationRequests.CLOSED_KEY, "dismissed")
+        }
+
         val scale = scaleFactor()
         val width = (WIDTH_DP * scale).toInt()
-        val height = (HEIGHT_DP * scale).toInt()
+        val extra = if (notification.actions.isEmpty()) 0 else ACTIONS_DP
+        val height = ((HEIGHT_DP + extra) * scale).toInt()
         val margin = (MARGIN_DP * scale).toInt()
         val screen = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
         val placed = ToastPlacement.topRight(screen, width, height, margin)
-        val card = java.awt.Color(toast.colors.surfaceVariant.toArgb(), true)
+        val colors = readKdeColors(Xdg.kdeGlobalsFile)
+        val card = java.awt.Color(colors.surfaceVariant.toArgb(), true)
 
         countdown?.stop()
         // A toast arriving during the fade-out replaces it: the old fade would
@@ -148,6 +243,9 @@ object AgendaToasts {
         toastWindow.background = card
         panel?.background = card
         toastWindow.setBounds(placed.x, placed.y, width, height)
+        // Buttons have to receive the click; without actions the card keeps
+        // the strict "never focusable" behaviour of a plain toast.
+        runCatching { toastWindow.setFocusableWindowState(notification.actions.isNotEmpty()) }
         // Shaping is what gives the opaque window its rounded corners. Where
         // the platform refuses it, a square card is still a card.
         runCatching {
@@ -163,26 +261,74 @@ object AgendaToasts {
         }
         // Only after the colors: a window shown with the previous card visible
         // would flash the old text for a frame.
-        content.value = toast
+        content.value = ToastContent(
+            id = notification.id,
+            title = notification.title,
+            body = notification.body,
+            urgent = notification.urgent,
+            actions = notification.actions,
+            timeoutMs = notification.timeoutMs,
+            colors = colors,
+            onAction = { key ->
+                dismiss(toastWindow, closedReason = null)
+                if (notification.id > 0) {
+                    NotificationSpool.report(notification.id, key)
+                } else {
+                    localAction?.invoke(key)
+                }
+            },
+            onClosed = { reason ->
+                dismiss(toastWindow, closedReason = null)
+                if (notification.id > 0) {
+                    NotificationSpool.report(
+                        notification.id,
+                        NotificationRequests.CLOSED_KEY,
+                        reason
+                    )
+                }
+            }
+        )
         progress.floatValue = 1f
         if (!toastWindow.isVisible) {
             toastWindow.isVisible = true
         }
-        startCountdown(toastWindow)
+        startCountdown(toastWindow, notification.timeoutMs)
     }
 
     /**
-     * Drives the thin bar and the moment the toast goes away. The bar is time
-     * based, not frame based: a plain AWT `Timer` keeps it right even while
-     * the composition is not ticking frames, and it restarts with a new toast.
+     * Drives the thin bar and the moment the toast goes away.
+     *
+     * The countdown is the *time left*, not how long ago the card appeared:
+     * while the pointer is over the card nothing is subtracted, so the bar
+     * freezes and the toast stays. When the pointer leaves, the bar resumes
+     * from exactly where it stopped. The elapsed time between two ticks is
+     * measured on the clock, so a delayed tick shortens the toast instead of
+     * stretching it.
      */
-    private fun startCountdown(toastWindow: JWindow) {
-        val startedAt = System.currentTimeMillis()
+    private fun startCountdown(toastWindow: JWindow, durationMs: Long) {
+        totalMs = durationMs
+        remainingMs = durationMs
+        lastTickAt = System.currentTimeMillis()
         countdown = Timer(TICK_MS.toInt()) { event ->
-            val left = toastProgress(startedAt, System.currentTimeMillis(), VISIBLE_MS)
-            progress.floatValue = left
-            if (left <= 0f) {
+            val now = System.currentTimeMillis()
+            val elapsed = (now - lastTickAt).coerceAtLeast(0L)
+            lastTickAt = now
+            val over = pointerOver(toastWindow)
+            remainingMs = advanceRemaining(remainingMs, elapsed, over)
+            if (over && (fadeTimer != null || remainingMs <= 0L)) {
+                // Catching the card mid-fade (or right at the end) brings it
+                // back: it only leaves after the pointer is gone again. The
+                // restart gives the bar a fresh, short life under the pointer.
                 (event.source as Timer).stop()
+                countdown = null
+                fadeTimer?.stop()
+                fadeTimer = null
+                restoreOpacity(toastWindow)
+                startCountdown(toastWindow, RESUME_MS)
+                return@Timer
+            }
+            progress.floatValue = toastProgressFromRemaining(remainingMs, totalMs)
+            if (remainingMs <= 0L && fadeTimer == null) {
                 fadeOut(toastWindow)
             }
         }.apply {
@@ -190,6 +336,15 @@ object AgendaToasts {
             start()
         }
     }
+
+    /**
+     * Whether the pointer rests on the card. Compose decides it (`hoverable`
+     * on the root box), which is the only signal that keeps working both on
+     * X11 and under Wayland/XWayland and still ignores the internal boundaries
+     * of the scene.
+     */
+    private fun pointerOver(toastWindow: JWindow): Boolean =
+        toastWindow.isVisible && hovering.value
 
     /**
      * Fades out before hiding. Opacity is a compositor feature: where it is
@@ -204,7 +359,7 @@ object AgendaToasts {
             }.isSuccess
             if (!applied || step >= FADE_STEPS) {
                 (event.source as Timer).stop()
-                dismiss(toastWindow)
+                dismiss(toastWindow, closedReason = "expired")
             }
         }.apply {
             isRepeats = true
@@ -212,14 +367,19 @@ object AgendaToasts {
         }
     }
 
-    private fun dismiss(toastWindow: JWindow) {
+    private fun dismiss(toastWindow: JWindow, closedReason: String?) {
         countdown?.stop()
         countdown = null
         fadeTimer?.stop()
         fadeTimer = null
         toastWindow.isVisible = false
         restoreOpacity(toastWindow)
+        val current = content.value
         content.value = null
+        // The card leaves while the pointer may still be on it: the exit event
+        // never arrives, so the next toast would start frozen for good.
+        hovering.value = false
+        if (closedReason != null) current?.onClosed?.invoke(closedReason)
     }
 
     private fun restoreOpacity(toastWindow: JWindow) {
@@ -252,20 +412,30 @@ object AgendaToasts {
     }.getOrDefault(1.0)
 
     private data class ToastContent(
+        val id: Long,
         val title: String,
         val body: String,
         val urgent: Boolean,
-        val colors: KdeColors
+        val actions: List<ToastAction>,
+        val timeoutMs: Long,
+        val colors: KdeColors,
+        val onAction: (String) -> Unit,
+        val onClosed: (String) -> Unit
     )
 
     @Composable
     private fun ToastCard(toast: ToastContent?) {
         if (toast == null) return
 
+        val interaction = remember { MutableInteractionSource() }
+        val hovered by interaction.collectIsHoveredAsState()
+        LaunchedEffect(hovered) { hovering.value = hovered }
+
         val header = headerColor(toast.colors.surfaceVariant)
         Box(
             Modifier
                 .fillMaxSize()
+                .hoverable(interaction)
                 .background(toast.colors.surfaceVariant)
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -296,9 +466,42 @@ object AgendaToasts {
                             text = toast.body,
                             color = toast.colors.foreground.copy(alpha = 0.78f),
                             fontSize = 12.sp,
-                            maxLines = 2,
+                            maxLines = if (toast.actions.isEmpty()) 2 else 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+                if (toast.actions.isNotEmpty()) {
+                    // The buttons the client expects an answer for, aligned to
+                    // the right like a dialog's confirmation row.
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(toast.colors.foreground.copy(alpha = 0.08f))
+                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        for (action in toast.actions) {
+                            Box(
+                                Modifier
+                                    .clickable { toast.onAction(action.key) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = action.label,
+                                    color = toast.colors.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -334,13 +537,27 @@ internal fun headerColor(body: Color): Color {
 }
 
 /**
- * How much of the toast is left, from 1 (just appeared) to 0 (goes away).
+ * How much of the toast is left, from 1 (full) to 0 (gone).
  *
- * Pure and on the wall clock: the bar is drawn from it every [TICK_MS], so a
- * dropped frame cannot make the toast outlive its time.
+ * Pure, and on the *remaining* time instead of the elapsed one: the bar has to
+ * stop where it is while the pointer rests on the card, which a subtraction
+ * from a start instant cannot express.
  */
-internal fun toastProgress(startedAt: Long, now: Long, durationMs: Long): Float {
+internal fun toastProgressFromRemaining(remainingMs: Long, durationMs: Long): Float {
     if (durationMs <= 0L) return 0f
-    val elapsed = (now - startedAt).coerceAtLeast(0L)
-    return (1f - elapsed.toFloat() / durationMs).coerceIn(0f, 1f)
+    return (remainingMs.toFloat() / durationMs).coerceIn(0f, 1f)
 }
+
+/**
+ * The time left after [elapsedMs].
+ *
+ * Pure and separate from the timer so the freeze is testable: with the pointer
+ * over the card the clock does not run, and a clock that went backwards never
+ * gives time back.
+ */
+internal fun advanceRemaining(remainingMs: Long, elapsedMs: Long, hovered: Boolean): Long =
+    if (hovered) {
+        remainingMs
+    } else {
+        (remainingMs - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+    }

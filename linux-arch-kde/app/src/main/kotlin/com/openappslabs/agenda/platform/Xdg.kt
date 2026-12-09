@@ -45,6 +45,7 @@ object Xdg {
     val configFile: Path = configDir.resolve("config.json")
     val notifyFile: Path = configDir.resolve("notify.json")
     val windowFile: Path = configDir.resolve("window.json")
+    val holidayFile: Path = configDir.resolve("holidays.json")
 
     /** Entry that starts the app hidden at login (notifications, warm window). */
     val autostartFile: Path = configHome.resolve("autostart/agenda.desktop")

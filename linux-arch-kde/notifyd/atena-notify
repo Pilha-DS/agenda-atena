@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+#
+# atena-notify — controls for the Atena notification server (atena-notifyd).
+#
+#   atena-notify status                 server owner + do not disturb
+#   atena-notify dnd on|off|toggle      Do Not Disturb (nothing is shown, all is kept)
+#   atena-notify history [N]            the last notifications (default: all kept)
+#   atena-notify clear                  forget the history
+#   atena-notify close <id>             dismiss a notification by id
+#   atena-notify send "Título" ["Corpo"]  quick test through the server
+#
+# The flag and the history are plain files shared with the daemon, so this
+# works even when the server is not running.
+#
+set -euo pipefail
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/atena-notify"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/atena-notify"
+DND_FILE="$CONFIG_DIR/dnd"
+HISTORY_FILE="$DATA_DIR/history.jsonl"
+
+usage() {
+    sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+dnd_state() {
+    if [[ -f "$DND_FILE" ]] && [[ "$(head -n 1 "$DND_FILE" 2>/dev/null)" == "1" ]]; then
+        printf 'on\n'
+    else
+        printf 'off\n'
+    fi
+}
+
+set_dnd() {
+    mkdir -p "$CONFIG_DIR"
+    printf '%s\n' "$1" >"$DND_FILE"
+    printf 'não perturbe: %s\n' "$([[ "$1" == "1" ]] && echo on || echo off)"
+}
+
+owner() {
+    if command -v busctl >/dev/null 2>&1; then
+        busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+            org.freedesktop.DBus GetNameOwner s org.freedesktop.Notifications 2>/dev/null \
+            | sed -n 's/^s "\(.*\)"$/\1/p'
+    fi
+}
+
+owner_pid() {
+    if command -v busctl >/dev/null 2>&1; then
+        busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+            org.freedesktop.DBus GetConnectionUnixProcessID \
+            s org.freedesktop.Notifications 2>/dev/null | awk '{print $2}'
+    fi
+}
+
+cmd_status() {
+    local name pid command
+    name="$(owner)"
+    printf 'não perturbe: %s\n' "$(dnd_state)"
+    if [[ -z "$name" ]]; then
+        printf 'servidor: ninguém atende org.freedesktop.Notifications\n'
+        return 0
+    fi
+    # The unique bus name (:1.N) is not the pid; the pid comes from the bus.
+    pid="$(owner_pid || true)"
+    if [[ -n "$pid" ]]; then
+        command="$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+        printf 'servidor: %s (pid %s%s)\n' "$name" "$pid" \
+            "$([[ -n "$command" ]] && printf ', %s' "$command")"
+    else
+        printf 'servidor: %s\n' "$name"
+    fi
+}
+
+cmd_history() {
+    local limit="${1:-0}"
+    [[ -f "$HISTORY_FILE" ]] || { echo "nenhuma notificação registrada"; return 0; }
+    if [[ "$limit" -gt 0 ]]; then
+        tail -n "$limit" "$HISTORY_FILE"
+    else
+        cat "$HISTORY_FILE"
+    fi
+}
+
+cmd_send() {
+    local title="${1:-}" body="${2:-}"
+    [[ -n "$title" ]] || { usage >&2; exit 2; }
+    if ! command -v gdbus >/dev/null 2>&1; then
+        echo "atena-notify: gdbus não encontrado" >&2
+        exit 1
+    fi
+    gdbus call --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        "atena-notify" 0 "" "$title" "$body" "[]" "{}" 4000 >/dev/null
+}
+
+case "${1:-status}" in
+    status) cmd_status ;;
+    dnd)
+        case "${2:-}" in
+            on) set_dnd 1 ;;
+            off) set_dnd 0 ;;
+            toggle) [[ "$(dnd_state)" == "on" ]] && set_dnd 0 || set_dnd 1 ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        ;;
+    history) cmd_history "${2:-0}" ;;
+    clear)
+        rm -f "$HISTORY_FILE"
+        echo "histórico limpo"
+        ;;
+    close)
+        [[ -n "${2:-}" ]] || { usage >&2; exit 2; }
+        gdbus call --session --dest org.freedesktop.Notifications \
+            --object-path /org/freedesktop/Notifications \
+            --method org.freedesktop.Notifications.CloseNotification "$2" >/dev/null
+        ;;
+    send) shift; cmd_send "$@" ;;
+    -h | --help | help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

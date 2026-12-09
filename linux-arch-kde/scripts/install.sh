@@ -2,17 +2,22 @@
 #
 # Installs Agenda as a KDE Plasma 6 widget for the current user.
 #
-#   ./scripts/install.sh                     build + install (app, helpers, plasmoid, KWin script)
+#   ./scripts/install.sh                     build + install (app, helpers, plasmoid, KWin script,
+#                                            notification server)
 #   ./scripts/install.sh uninstall           remove everything that was installed
-#   ./scripts/install.sh --no-notify-send    same, but keep the system notify-send
+#   ./scripts/install.sh --no-notify-server  keep the Plasma notification server (and the shim)
+#   ./scripts/install.sh --no-notify-send    keep the system notify-send even without the server
 #
-# The uninstall always removes the shim, regardless of the flag.
+# The uninstall always removes the shim and the server, regardless of the flags.
 #
 # Layout after installing:
 #   ~/.local/opt/agenda                    app image (bundled JRE)
 #   ~/.local/bin/agenda-toggle             show/hide helper used by the plasmoid
 #   ~/.local/bin/agenda-toast              raise a toast from any program
-#   ~/.local/bin/notify-send               shim: scripts notify through the toast
+#   ~/.local/bin/atena-notifyd             session notification server (toast instead of Plasma)
+#   ~/.local/bin/atena-notify              dnd / history / status of the server
+#   ~/.local/bin/notify-send               shim, only when the server is not installed
+#   ~/.config/systemd/user/atena-notify.service
 #   ~/.local/share/applications/agenda.desktop
 #   ~/.local/share/icons/hicolor/256x256/apps/agenda.png
 #   ~/.local/share/plasma/plasmoids/org.agenda.widget
@@ -35,20 +40,27 @@ BIN_DIR="$HOME/.local/bin"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/agenda"
 AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 AUTOSTART_FILE="$AUTOSTART_DIR/$APP_ID.desktop"
+NOTIFY_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+NOTIFY_UNIT="$NOTIFY_UNIT_DIR/atena-notify.service"
 
 mode="install"
 notify_shim=1
+notify_server=1
 for arg in "$@"; do
     case "$arg" in
         uninstall) mode="uninstall" ;;
         --no-notify-send) notify_shim=0 ;;
+        --no-notify-server)
+            notify_server=0
+            notify_shim=1
+            ;;
         -h | --help)
-            sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '3,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
             echo "error: opção desconhecida: $arg" >&2
-            echo "       uso: ./scripts/install.sh [uninstall] [--no-notify-send]" >&2
+            echo "       uso: ./scripts/install.sh [uninstall] [--no-notify-server] [--no-notify-send]" >&2
             exit 2
             ;;
     esac
@@ -110,6 +122,128 @@ remove_notify_shim() {
     fi
 }
 
+# ---- notification server -------------------------------------------------
+#
+# `atena-notifyd` answers on org.freedesktop.Notifications, the name
+# plasmashell also wants, and draws every notification as the same toast.
+# Apps that talk to the bus directly (Electron/Cursor, Chromium/Logseq, the
+# @Search launcher) never call notify-send, so the shim cannot reach them;
+# this is the only way to put them on the toast too.
+#
+# The name is queued, never stolen: plasmashell keeps answering until it is
+# restarted, and as soon as it releases the name the queue hands it to us. The
+# other way around, if this server dies, the bus gives the name back to
+# plasmashell (which stays queued), so notifications keep working.
+
+notify_owner_pid() {
+    command -v busctl >/dev/null 2>&1 || return 1
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus GetConnectionUnixProcessID \
+        s org.freedesktop.Notifications 2>/dev/null | awk '{print $2}'
+}
+
+# The kernel calls the process `python3` (the shebang interpreter), so the
+# name has to come from systemd, not from pgrep.
+notify_server_pid() {
+    systemctl --user show -p MainPID --value atena-notify.service 2>/dev/null \
+        | awk '$1 + 0 > 0 { print $1 }'
+}
+
+install_notify_server() {
+    if [[ "$notify_server" -eq 0 ]]; then
+        echo "==> Keeping the Plasma notification server (--no-notify-server)"
+        remove_notify_server
+        return 1
+    fi
+    if ! command -v python3 >/dev/null 2>&1 \
+        || ! python3 -c 'import dbus, gi' >/dev/null 2>&1; then
+        echo "==> python-dbus/python-gobject ausente; mantendo o servidor do Plasma" >&2
+        return 1
+    fi
+    if ! command -v systemctl >/dev/null 2>&1 \
+        || ! systemctl --user show-environment >/dev/null 2>&1; then
+        echo "==> systemd --user ausente; mantendo o servidor do Plasma" >&2
+        return 1
+    fi
+
+    echo "==> Installing the notification server (toast for every app)"
+    mkdir -p "$BIN_DIR" "$NOTIFY_UNIT_DIR"
+    install -m 755 "$PROJECT_DIR/notifyd/atena-notifyd" "$BIN_DIR/atena-notifyd"
+    install -m 755 "$PROJECT_DIR/notifyd/atena-notify" "$BIN_DIR/atena-notify"
+
+    # With the server installed the shim is not only unnecessary, it is
+    # harmful: a call through it becomes a script toast, skipping the history
+    # and Do Not Disturb of the server.
+    remove_notify_shim
+
+    cat >"$NOTIFY_UNIT" <<EOF
+[Unit]
+Description=Atena notification server (toast instead of the Plasma popups)
+Documentation=file://$PROJECT_DIR/README.md
+Before=plasma-plasmashell.service
+After=dbus.socket
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=$BIN_DIR/atena-notifyd
+Restart=always
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=plasma-core.target
+EOF
+
+    systemctl --user daemon-reload
+    systemctl --user enable atena-notify.service >/dev/null 2>&1 || true
+    systemctl --user restart atena-notify.service || {
+        echo "    aviso: não consegui iniciar o atena-notify.service" >&2
+        return 1
+    }
+
+    sleep 1
+    local owner ours
+    owner="$(notify_owner_pid || true)"
+    ours="$(notify_server_pid || true)"
+    if [[ -z "$ours" ]]; then
+        echo "    aviso: o servidor não subiu; o Plasma continua atendendo" >&2
+        return 1
+    fi
+    if [[ "$owner" != "$ours" ]]; then
+        echo "    entregando o nome org.freedesktop.Notifications (reinicia o plasmashell)"
+        if ! systemctl --user restart plasma-plasmashell 2>/dev/null; then
+            echo "    aviso: reinicie a sessão para o toast assumir as notificações" >&2
+            return 1
+        fi
+        sleep 2
+        owner="$(notify_owner_pid || true)"
+    fi
+    if [[ "$owner" == "$ours" ]]; then
+        echo "    servidor ativo (pid $ours): todo app que usa D-Bus cai no toast"
+    else
+        echo "    aviso: o nome ainda está com o pid ${owner:-?}; reinicie a sessão" >&2
+    fi
+}
+
+remove_notify_server() {
+    if [[ -f "$NOTIFY_UNIT" ]]; then
+        systemctl --user disable --now atena-notify.service >/dev/null 2>&1 || true
+        rm -f "$NOTIFY_UNIT"
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+    rm -f "$BIN_DIR/atena-notifyd" "$BIN_DIR/atena-notify"
+
+    # plasmashell stays queued for the name and takes it over as soon as we
+    # stop; it only needs a nudge when it was not running/queued.
+    local owner plasmashell_pid
+    owner="$(notify_owner_pid || true)"
+    plasmashell_pid="$(pgrep -x plasmashell 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$plasmashell_pid" && "$owner" != "$plasmashell_pid" ]]; then
+        systemctl --user restart plasma-plasmashell >/dev/null 2>&1 || true
+    fi
+}
+
 uninstall() {
     echo "==> Removing Agenda"
     if command -v kpackagetool6 >/dev/null 2>&1; then
@@ -118,6 +252,7 @@ uninstall() {
     rm -rf "$OPT_DIR" "$PLASMOID_DIR" "$KWIN_SCRIPT_DIR"
     rm -f "$BIN_DIR/agenda-toggle" "$BIN_DIR/agenda-toast" "$DESKTOP_DIR/agenda.desktop" "$ICON_DIR/agenda.png"
     remove_notify_shim
+    remove_notify_server
     rm -f "$AUTOSTART_FILE"
 
     if command -v kwriteconfig6 >/dev/null 2>&1; then
@@ -310,7 +445,11 @@ fi
 install_app
 install_icon
 install_launcher
-install_notify_shim
+# The server, when it can be installed, makes the shim unnecessary; the shim
+# stays as the fallback for a machine without python-dbus or systemd --user.
+if ! install_notify_server; then
+    install_notify_shim
+fi
 install_plasmoid
 install_autostart
 install_kwin_script
@@ -343,6 +482,7 @@ Day to day:
   Super+C       same, from anywhere in the session
   launcher      same, via $BIN_DIR/agenda-toggle
   toast         any program: $BIN_DIR/agenda-toast "Título" "Corpo" [--urgent]
+  notificações  servidor: $BIN_DIR/atena-notify status | dnd on|off|toggle | history
   janela        fora de Ctrl+Tab, da barra de tarefas e do paginador
   sync          Settings -> Sincronização inside the app
   notify        Settings -> Notificações inside the app (resumo e lembretes)

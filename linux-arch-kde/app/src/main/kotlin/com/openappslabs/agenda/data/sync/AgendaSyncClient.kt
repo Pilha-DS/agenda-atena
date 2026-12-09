@@ -38,7 +38,9 @@ enum class SyncErrorKind {
 class SyncException(
     val kind: SyncErrorKind,
     message: String,
-    cause: Throwable? = null
+    cause: Throwable? = null,
+    /** HTTP status, or 0 when the request never reached the server. */
+    val statusCode: Int = 0
 ) : Exception(message, cause)
 
 /**
@@ -132,7 +134,8 @@ class AgendaSyncClient(
             in 200..299 -> response.body()
             401, 403 -> throw SyncException(
                 SyncErrorKind.UNAUTHORIZED,
-                "the server rejected the token"
+                "the server rejected the token",
+                statusCode = response.statusCode()
             )
             else -> {
                 val detail = runCatching {
@@ -140,7 +143,8 @@ class AgendaSyncClient(
                 }.getOrNull()
                 throw SyncException(
                     SyncErrorKind.SERVER,
-                    detail?.takeIf { it.isNotBlank() } ?: "HTTP ${response.statusCode()}"
+                    detail?.takeIf { it.isNotBlank() } ?: "HTTP ${response.statusCode()}",
+                    statusCode = response.statusCode()
                 )
             }
         }
@@ -154,6 +158,10 @@ class AgendaSyncClient(
          * Accepts what people type: a domain, an IP, a trailing slash, or a
          * full endpoint copied from the docs. A LAN address almost always
          * speaks plain HTTP; a public domain almost always sits behind TLS.
+         *
+         * Anything from the first API path onwards is dropped: pasting
+         * `…/api/v1/tools/agenda/sync` must still point at the server root,
+         * otherwise every request would 404 on the doubled path.
          */
         fun baseUrl(raw: String): String {
             var url = raw.trim()
@@ -163,8 +171,17 @@ class AgendaSyncClient(
                 url = if (isLocalHost(host)) "http://$url" else "https://$url"
             }
             url = url.trimEnd('/')
-            url = url.removeSuffix(SYNC_PATH).removeSuffix("/api/v1")
+            url = stripApiPath(url)
             return url.trimEnd('/')
+        }
+
+        /** Cuts at `/api/v1` or `/v1/`, keeping a path prefix the server may need. */
+        private fun stripApiPath(url: String): String {
+            val api = url.indexOf("/api/v1")
+            if (api > 0) return url.substring(0, api)
+            val v1 = url.indexOf("/v1/")
+            if (v1 > 0) return url.substring(0, v1)
+            return url
         }
 
         private fun isLocalHost(host: String): Boolean {

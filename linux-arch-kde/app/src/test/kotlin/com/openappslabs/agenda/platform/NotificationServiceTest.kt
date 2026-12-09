@@ -71,7 +71,8 @@ class NotificationServiceTest {
             shown.add(title to body)
             true
         },
-        sync = sync
+        sync = sync,
+        ringAlarm = { _, _ -> }
     )
 
     private fun instant(hour: Int, minute: Int): LocalDateTime =
@@ -153,7 +154,8 @@ class NotificationServiceTest {
                 attempts++
                 if (attempts > 1) shown.add(title to body)
                 attempts > 1
-            }
+            },
+            ringAlarm = { _, _ -> }
         )
 
         service.tick(instant(9, 25))

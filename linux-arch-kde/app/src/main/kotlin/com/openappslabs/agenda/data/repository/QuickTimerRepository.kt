@@ -79,8 +79,8 @@ class QuickTimerRepository(
         database.write { connection ->
             connection.execute("DELETE FROM quick_timers WHERE uuid = ?", timer.uuid)
             connection.execute(
-                "INSERT INTO quick_timer_tombstones(uuid, deleted_at) VALUES(?,?) " +
-                    "ON CONFLICT(uuid) DO UPDATE SET deleted_at = excluded.deleted_at",
+                "INSERT INTO quick_timer_tombstones(uuid, deleted_at, published) VALUES(?,?,0) " +
+                    "ON CONFLICT(uuid) DO UPDATE SET deleted_at = excluded.deleted_at, published = 0",
                 timer.uuid, deletedAt
             )
         }
@@ -99,8 +99,21 @@ class QuickTimerRepository(
         )
     }
 
+    /** Deletions not yet carried by a published snapshot; the reason to publish. */
     fun pendingDeletions(): List<Deletion> = database.read { connection ->
-        connection.queryList("SELECT uuid, deleted_at FROM quick_timer_tombstones ORDER BY deleted_at") {
+        connection.queryList(
+            "SELECT uuid, deleted_at FROM quick_timer_tombstones WHERE published = 0 " +
+                "ORDER BY deleted_at"
+        ) {
+            Deletion(uuid = it.getString(1), deletedAt = it.getLong(2))
+        }
+    }
+
+    /** Every tombstone, so a deletion keeps travelling after it was published. */
+    fun deletions(): List<Deletion> = database.read { connection ->
+        connection.queryList(
+            "SELECT uuid, deleted_at FROM quick_timer_tombstones ORDER BY deleted_at"
+        ) {
             Deletion(uuid = it.getString(1), deletedAt = it.getLong(2))
         }
     }
@@ -116,12 +129,25 @@ class QuickTimerRepository(
         }
     }
 
-    fun clearDeletions(uuids: List<String>) {
+    /** Marks the deletions a published snapshot already carried; they stay. */
+    fun markDeletionsPublished(uuids: List<String>) {
         if (uuids.isEmpty()) return
         database.write { connection ->
             val placeholders = uuids.joinToString(",") { "?" }
             connection.execute(
-                "DELETE FROM quick_timer_tombstones WHERE uuid IN ($placeholders)",
+                "UPDATE quick_timer_tombstones SET published = 1 WHERE uuid IN ($placeholders)",
+                *uuids.toTypedArray()
+            )
+        }
+    }
+
+    /** Same bookkeeping as the events: what the snapshot missed goes out again. */
+    fun markDirty(uuids: List<String>) {
+        if (uuids.isEmpty()) return
+        database.write { connection ->
+            val placeholders = uuids.joinToString(",") { "?" }
+            connection.execute(
+                "UPDATE quick_timers SET needs_sync = 1 WHERE uuid IN ($placeholders)",
                 *uuids.toTypedArray()
             )
         }
@@ -162,6 +188,14 @@ class QuickTimerRepository(
             }
 
             for (deletion in deletions) {
+                // Recorded even without a local row, so the deletion keeps
+                // travelling in the snapshots this device publishes.
+                connection.execute(
+                    "INSERT INTO quick_timer_tombstones(uuid, deleted_at, published) VALUES(?,?,1) " +
+                        "ON CONFLICT(uuid) DO UPDATE SET " +
+                        "deleted_at = MAX(deleted_at, excluded.deleted_at)",
+                    deletion.uuid, deletion.deletedAt
+                )
                 val local = findByUuid(connection, deletion.uuid) ?: continue
                 if (SyncMerge.deletionRemoves(local.updatedTime, deletion.deletedAt)) {
                     connection.execute("DELETE FROM quick_timers WHERE uuid = ?", deletion.uuid)

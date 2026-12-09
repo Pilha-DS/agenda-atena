@@ -1,43 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/month_day_calendar_holder"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:orientation="vertical"
     android:paddingTop="@dimen/medium_margin">
+
+    <!-- Month name and arrows, the same header the plain month view has. -->
+    <RelativeLayout
+        android:id="@+id/month_day_top_holder"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
+
+        <include layout="@layout/top_navigation" />
+
+    </RelativeLayout>
 
     <org.fossify.calendar.views.MonthViewWrapper
         android:id="@+id/month_day_view_wrapper"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        app:layout_constraintBottom_toTopOf="@+id/month_day_list_holder"
-        app:layout_constraintHeight_percent="0.3"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        android:layout_weight="0.36" />
 
     <include
         android:id="@+id/month_day_view_divider"
         layout="@layout/divider"
         android:layout_width="match_parent"
-        android:layout_height="@dimen/divider_height"
-        android:layout_below="@+id/month_day_view_wrapper"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/month_day_view_wrapper" />
+        android:layout_height="@dimen/divider_height" />
 
     <RelativeLayout
         android:id="@+id/month_day_list_holder"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        app:layout_constraintHeight_percent="0.7"
-        app:layout_constraintTop_toBottomOf="@+id/month_day_view_divider">
+        android:layout_weight="0.64">
 
         <org.fossify.commons.views.MyTextView
             android:id="@+id/month_day_selected_day_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_centerHorizontal="true"
-            android:background="?attr/selectableItemBackground"
             android:paddingTop="@dimen/normal_margin"
             android:paddingBottom="@dimen/small_margin"
             android:textSize="22sp"
@@ -65,8 +68,57 @@
             android:layout_below="@+id/month_day_selected_day_label"
             android:clipToPadding="false"
             android:layoutAnimation="@anim/layout_animation"
+            android:paddingBottom="56dp"
             android:scrollbars="vertical"
             app:layoutManager="org.fossify.commons.views.MyLinearLayoutManager" />
 
+        <!-- Same action as the desktop app: filled pills in the bottom-left
+             corner, floating over the list. The holiday one is outlined in
+             orange so the two actions never look the same. -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentStart="true"
+            android:layout_alignParentBottom="true"
+            android:layout_marginStart="@dimen/medium_margin"
+            android:layout_marginBottom="@dimen/medium_margin"
+            android:orientation="horizontal">
+
+            <org.fossify.commons.views.MyTextView
+                android:id="@+id/month_day_new_event"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/new_event_pill"
+                android:clickable="true"
+                android:contentDescription="@string/new_event"
+                android:elevation="6dp"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="@dimen/normal_margin"
+                android:paddingVertical="@dimen/small_margin"
+                android:textColor="@android:color/white"
+                android:textSize="@dimen/normal_text_size"
+                tools:text="+ Novo evento" />
+
+            <org.fossify.commons.views.MyTextView
+                android:id="@+id/month_day_add_holiday"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/small_margin"
+                android:background="@drawable/add_holiday_pill"
+                android:clickable="true"
+                android:contentDescription="@string/add_holiday"
+                android:elevation="6dp"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="@dimen/normal_margin"
+                android:paddingVertical="@dimen/small_margin"
+                android:text="@string/add_holiday"
+                android:textColor="@color/holiday_orange"
+                android:textSize="@dimen/normal_text_size"
+                tools:text="Adicionar feriado" />
+
+        </LinearLayout>
+
     </RelativeLayout>
-</androidx.constraintlayout.widget.ConstraintLayout>
+</LinearLayout>

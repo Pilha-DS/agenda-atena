@@ -8,6 +8,7 @@ import org.fossify.calendar.extensions.eventsDB
 import org.fossify.calendar.extensions.notifyEvent
 import org.fossify.calendar.extensions.scheduleNextEventReminder
 import org.fossify.calendar.extensions.updateListWidget
+import org.fossify.calendar.helpers.AgendaAlarms
 import org.fossify.calendar.helpers.EVENT_ID
 import org.fossify.calendar.helpers.Formatter
 import org.fossify.calendar.helpers.REMINDER_NOTIFICATION
@@ -38,6 +39,14 @@ class NotificationReceiver : BroadcastReceiver() {
             }
 
             if (event.isAttendeeInviteDeclined()) {
+                return
+            }
+
+            // The clock-style alarm owns this event and already posted its own
+            // notification, with the snooze button inside it. Posting the
+            // ordinary reminder as well put a second notification (its own
+            // sound, its own snooze) on top of the ringing.
+            if (AgendaAlarms.covers(context, event)) {
                 return
             }
 

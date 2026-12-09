@@ -40,6 +40,7 @@
     <string name="no_repetition">Sem repetição</string>
     <string name="daily">Diária</string>
     <string name="weekly">Semanal</string>
+    <string name="repeat_weekdays">Dias da semana</string>
     <string name="monthly">Mensal</string>
     <string name="yearly">Anual</string>
     <string name="weeks_raw">semanas</string>
@@ -272,4 +273,82 @@
     <string name="manage_holidays">Gerenciar Feriados</string>
     <string name="holidays_updated">Feriados Atualizados</string>
     <string name="holiday_management_notice">O aplicativo agora atualiza os feriados automaticamente. Selecione novamente os países para ativar esse recurso. Feriados importados anteriormente podem precisar ser removidos manualmente.</string>
+    <string name="add_holiday">Adicionar feriado</string>
+    <string name="holiday_name">Nome do feriado</string>
+    <string name="holiday_name_required">Dê um nome ao feriado</string>
+    <string name="holiday_date_value">Data: %s</string>
+    <string name="holiday_manual_hint">Feriados criados à mão não são apagados pela busca automática.</string>
+    <string name="holiday_auto_fetch">Buscar feriados do Brasil automaticamente</string>
+    <string name="holiday_auto_hint">Uma vez por mês, os feriados nacionais são baixados da BrasilAPI. Os criados à mão são mantidos.</string>
+    <string name="holiday_region_value">Região: Brasil</string>
+    <string name="holiday_last_fetch">Última busca: %s</string>
+    <string name="holiday_never_fetched">Nenhuma busca automática ainda</string>
+    <string name="holiday_fetching">Buscando…</string>
+    <string name="holiday_fetch_now">Buscar agora</string>
+    <string name="holiday_fetched">%d feriados atualizados</string>
+    <string name="holiday_fetch_failed">Não foi possível buscar os feriados agora</string>
+
+    <!-- Atena Sync -->
+    <string name="agenda_sync_description">Nada para configurar: o app usa o Atena Sync que roda neste aparelho, e ele alcança os outros (LAN ou hub).</string>
+    <string name="agenda_sync_auto_title">Automático</string>
+    <string name="agenda_sync_auto_active">Sincronizando pelo Atena Sync deste aparelho (%s).</string>
+    <string name="agenda_sync_auto_unavailable">O Atena Sync não está respondendo neste aparelho. Instale ou abra o app Atena Sync para sincronizar sem digitar nada.</string>
+    <string name="agenda_sync_manual_advanced">Configurar manualmente</string>
+    <string name="agenda_sync_manual_hide">Ocultar configuração manual</string>
+    <string name="agenda_sync_use_local">Usar o Atena Sync local</string>
+    <string name="agenda_sync_migrate_local">Migrar a URL do hub para o Atena Sync</string>
+    <string name="agenda_sync_hub_fallback">Reserva pelo hub (via Atena Sync)</string>
+    <string name="agenda_sync_hub_url_hint">URL do hub</string>
+    <string name="agenda_sync_hub_token_hint">Token do hub</string>
+    <string name="agenda_sync_hub_save">Salvar hub no Atena Sync</string>
+    <string name="agenda_sync_local_missing">O Atena Sync não respondeu em 127.0.0.1:18765</string>
+    <string name="agenda_sync_hub_saved">Reserva pelo hub salva no Atena Sync</string>
+    <string name="agenda_sync_migrated">Migrado para o Atena Sync; a URL do hub foi para o daemon</string>
+    <string name="agenda_sync_url_hint">URL do servidor</string>
+    <string name="agenda_sync_token_hint">Token de acesso</string>
+    <string name="agenda_sync_device_hint">Nome do aparelho</string>
+    <string name="agenda_sync_save">Salvar e sincronizar agora</string>
+    <string name="agenda_sync_now">Sincronizar agora</string>
+    <string name="agenda_sync_disconnect">Desconectar</string>
+    <string name="agenda_sync_missing_fields">Preencha a URL do servidor e o token</string>
+    <string name="agenda_sync_not_configured">Sem conexão. Os eventos ficam neste aparelho.</string>
+    <string name="agenda_sync_never_synced">Pronto para sincronizar.</string>
+    <string name="agenda_sync_last_sync">Última sincronização: %s</string>
+    <string name="agenda_sync_stream_lane">Rota do stream: %s</string>
+    <string name="agenda_sync_stream_blocked">Sem rota de stream: %s</string>
+    <string name="agenda_sync_running">Sincronizando…</string>
+    <string name="agenda_sync_result">Sincronização concluída: %1$d enviados, %2$d recebidos.</string>
+    <string name="agenda_sync_error_unauthorized">O servidor recusou o token. Gere um novo no hub.</string>
+    <string name="agenda_sync_error_network">Não foi possível falar com o servidor. Confira a URL e a conexão.</string>
+    <string name="agenda_sync_error_server">O servidor retornou um erro: %s</string>
+    <string name="agenda_sync_error_invalid_response">Não deu para ler a resposta do servidor.</string>
+    <string name="agenda_sync_disconnect_confirmation">Desconectar do Atena Hub? Os eventos que já estão neste aparelho são mantidos.</string>
+    <string name="agenda_stream_section">Métodos diretos (Protocolo Atena v1)</string>
+    <string name="agenda_stream_description">Escolha qualquer combinação. Cada método sincroniza eventos e timers rápidos como snapshots completos; o banco do app continua sendo a fonte da verdade.</string>
+    <string name="agenda_stream_embedded">Embutido (este aparelho, pares na rede local)</string>
+    <string name="agenda_stream_service">Serviço (daemon Atena Sync)</string>
+    <string name="agenda_stream_hub">Hub (direto, funciona entre redes)</string>
+    <string name="agenda_stream_embedded_token_hint">Segredo de pareamento (embutido)</string>
+    <string name="agenda_stream_hub_url_hint">URL do Hub (método direto)</string>
+    <string name="agenda_stream_hub_token_hint">Token do Hub (método direto)</string>
+    <string name="agenda_stream_save">Salvar métodos e sincronizar</string>
+    <string name="agenda_stream_no_methods">Ative pelo menos um método direto</string>
+    <string name="agenda_stream_service_missing">Preencha a URL do servidor e o token para usar o método de serviço</string>
+    <string name="agenda_stream_saved">Métodos diretos salvos</string>
+
+    <!-- Notificações da agenda -->
+    <string name="agenda_notify_channel">Notificações da agenda</string>
+    <string name="agenda_notify_digest_title">Agenda de hoje</string>
+    <string name="agenda_notify_soon_title">Em %1$d min: %2$s</string>
+    <string name="agenda_notify">Notificações do dia</string>
+    <string name="agenda_notify_summary">Resumo da manhã e aviso antes de cada evento</string>
+    <string name="agenda_notify_digest">Resumo da manhã</string>
+    <string name="agenda_notify_digest_at">Hora do resumo</string>
+    <string name="agenda_notify_remind">Avisar antes de cada evento</string>
+    <string name="agenda_notify_lead">Minutos antes</string>
+
+    <!-- Alarme de evento (toca como o relógio até parar) -->
+    <string name="agenda_alarm_channel">Alarme de evento</string>
+    <string name="agenda_alarm_title">Alarme: %1$s</string>
+    <string name="agenda_alarm_stop">Parar alarme</string>
 </resources>

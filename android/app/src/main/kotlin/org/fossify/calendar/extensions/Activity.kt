@@ -52,6 +52,9 @@ fun BaseSimpleActivity.getTempFile(): File? {
     return File(folder, "events.ics")
 }
 
+/** Sentinel of the repetition dialog item that opens the weekday picker. */
+const val REPEAT_WEEKDAYS_ITEM = -2
+
 fun Activity.showEventRepeatIntervalDialog(curSeconds: Int, callback: (minutes: Int) -> Unit) {
     hideKeyboard()
     val seconds = TreeSet<Int>()
@@ -64,7 +67,7 @@ fun Activity.showEventRepeatIntervalDialog(curSeconds: Int, callback: (minutes: 
         add(curSeconds)
     }
 
-    val items = ArrayList<RadioItem>(seconds.size + 1)
+    val items = ArrayList<RadioItem>(seconds.size + 2)
     seconds.mapIndexedTo(items) { index, value ->
         RadioItem(index, getRepetitionText(value), value)
     }
@@ -74,6 +77,11 @@ fun Activity.showEventRepeatIntervalDialog(curSeconds: Int, callback: (minutes: 
         if (value == curSeconds)
             selectedIndex = index
     }
+
+    // Weekly repetition on chosen days ("seg, qua, sex") is what most people
+    // mean by "repeat", but it used to be reachable only after picking
+    // "Semanal" and then a second row. It is a first-class choice here.
+    items.add(RadioItem(REPEAT_WEEKDAYS_ITEM, getString(org.fossify.calendar.R.string.repeat_weekdays)))
 
     items.add(RadioItem(-1, getString(org.fossify.commons.R.string.custom)))
 

@@ -17,6 +17,7 @@
 package com.openappslabs.agenda.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,12 +42,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openappslabs.agenda.data.model.Event
 import com.openappslabs.agenda.data.model.EventTimes
+import com.openappslabs.agenda.data.model.Holiday
+import com.openappslabs.agenda.data.model.HolidaySource
 import com.openappslabs.agenda.ui.i18n.Strings
 import com.openappslabs.agenda.ui.theme.AgendaTheme
 import java.nio.file.Path
@@ -92,21 +96,36 @@ fun AgendaApp(state: AgendaState, kdeGlobals: Path) {
                 )
             }
 
+            state.holidayEditor?.let { initial ->
+                HolidayEditorDialog(
+                    initial = initial,
+                    onCancel = state::dismissHolidayEditor,
+                    onSave = state::saveHoliday
+                )
+            }
+
             if (state.syncOpen) {
                 SyncSettingsDialog(
                     config = state.syncConfig,
                     notify = state.notifyConfig,
+                    holidays = state.holidayConfig,
+                    holidayStatus = state.holidayStatus,
                     closeOnClickOutside = state.closeOnClickOutside,
                     onToggleCloseOnClickOutside = state::updateCloseOnClickOutside,
                     onClose = state::closeSyncSettings,
                     onSave = state::saveSyncSettings,
                     onRefresh = state::refreshFromSettings,
                     onSaveNotify = state::saveNotifySettings,
+                    onSaveHolidays = state::saveHolidaySettings,
+                    onFetchHolidays = state::refreshHolidays,
                     onDisconnect = state::disconnect,
                     onTest = state::testConnection,
                     onUseLocalDaemon = state::useLocalDaemon,
                     onMigrateToLocal = state::migrateToLocal,
-                    onSaveHub = state::saveHubOnDaemon
+                    onSaveHub = state::saveHubOnDaemon,
+                    onSaveStreams = state::saveStreamMethods,
+                    streamTransport = state.syncState.streamTransport,
+                    streamTransportReason = state.syncState.streamTransportReason
                 )
             }
         }
@@ -128,37 +147,112 @@ private fun DaySection(state: AgendaState, modifier: Modifier) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            LinkButton(Strings.newEvent, onClick = state::newEvent)
         }
 
-        if (state.selectedEvents.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = Strings.noEvents,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = Strings.noEventsHint,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                    )
+        // The actions float over the list in the bottom-left corner, so they
+        // are always reachable without stealing rows from the events. The
+        // holiday action is outlined in orange, apart from the event one.
+        Box(Modifier.fillMaxSize()) {
+            if (state.selectedEvents.isEmpty() && state.selectedHolidays.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = Strings.noEvents,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = Strings.noEventsHint,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 48.dp)
+                ) {
+                    items(state.selectedHolidays, key = { "holiday-${it.id}" }) { holiday ->
+                        HolidayRow(holiday, onClick = { state.deleteHoliday(holiday) })
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
+                        )
+                    }
+                    items(state.selectedEvents, key = { it.uuid }) { event ->
+                        EventRow(event, onClick = { state.edit(event) })
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
+                        )
+                    }
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp)
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 14.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(state.selectedEvents, key = { it.uuid }) { event ->
-                    EventRow(event, onClick = { state.edit(event) })
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
-                    )
-                }
+                NewEventButton(onClick = state::newEvent)
+                HolidayButton(onClick = state::newHoliday)
+            }
+        }
+    }
+}
+
+/**
+ * A holiday in the day list: no time column, an orange bar and the "Feriado"
+ * label. A hand-made one carries an `×` that removes it; API ones come back on
+ * the next monthly refresh anyway.
+ */
+@Composable
+private fun HolidayRow(holiday: Holiday, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(26.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(HolidayOrange.copy(alpha = 0.85f))
+        )
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = Strings.holiday,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = HolidayOrange
+            )
+            Text(
+                text = holiday.name,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (holiday.source == HolidaySource.MANUAL) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "×",
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                )
             }
         }
     }
@@ -226,19 +320,60 @@ private fun EventRow(event: Event, onClick: () -> Unit) {
     }
 }
 
+/**
+ * The day's primary action. Filled with the accent color so "Novo evento" reads
+ * as a button at a glance, with the plus ahead of the label. It floats over the
+ * list, so the shadow keeps it separated from the rows behind.
+ */
 @Composable
-private fun LinkButton(label: String, onClick: () -> Unit) {
+private fun NewEventButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val contentColor = MaterialTheme.colorScheme.onPrimary
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier = modifier
+            .shadow(elevation = 6.dp, shape = shape)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(text = "+", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = contentColor)
+            Text(
+                text = Strings.newEvent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = contentColor
+            )
+        }
+    }
+}
+
+/**
+ * The holiday action: same floating spot as the event button, but outlined in
+ * orange and filled with the surface color, so the two actions never look like
+ * the same thing.
+ */
+@Composable
+private fun HolidayButton(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .shadow(elevation = 6.dp, shape = shape)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, HolidayOrange.copy(alpha = 0.75f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 4.dp)
+            .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
         Text(
-            text = label,
+            text = Strings.addHoliday,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.primary
+            color = HolidayOrange
         )
     }
 }

@@ -84,12 +84,14 @@ A janela não usa a moldura do sistema: não há barra de título, botão de min
 - **Mover**: arraste pelo cabeçalho do calendário (a linha do mês, ao lado dos botões `↻ ‹ Hoje ›`). O resto da janela é clicável e não arrasta.
 - **Fechar**: `Esc` esconde (o processo continua quente) e clicar fora também, se *Ajustes → Janela → Fechar ao clicar fora* estiver ligado. `Alt+F4` encerra o app de verdade.
 - **Cantos**: a janela é transparente e desenha os próprios cantos arredondados, então o papel de parede aparece nas pontas.
+- **Prévia do dia**: parar o ponteiro sobre um dia do calendário por **2 s** abre um cartão com o nome do dia e os eventos daquele dia (horário e título, até 5 e depois `+ N eventos`); sem eventos, *Nada neste dia*. Sair do dia fecha o cartão; clicar continua selecionando o dia, como antes.
+- **Novo evento**: a pílula `+ Novo evento` fica flutuando no canto inferior esquerdo da lista do dia, com sombra, então o botão está sempre ao alcance sem tirar uma linha dos eventos. A lista reserva um respiro embaixo para o último evento não ficar atrás dele.
 
 As cores vêm de `~/.config/kdeglobals` (`Colors:Window`, `Colors:Button`, `Colors:Selection`, `General/AccentColor`, `Colors:*/ForegroundNegative`). O arquivo é relido a cada segundo enquanto o app está aberto, então **trocar o esquema de cores nas Configurações do sistema aplica na hora**, sem reiniciar o app — que normalmente fica rodando desde o login.
 
 ### O widget
 
-- **Representação compacta** (no painel): cartão escuro com a hora (`hh:mm`) na primeira linha e a data (`dd/MM/yy`) na segunda. Clicar mostra/esconde a janela, posicionada logo abaixo do ícone.
+- **Representação compacta** (no painel): a hora (`hh:mm`) na primeira linha e a data (`dd/MM/yy`) na segunda, direto sobre o painel — sem fundo próprio, só um tom de destaque ao passar o mouse, para o widget não ficar mais escuro que a barra (que é translúcida). Clicar mostra/esconde a janela, posicionada logo abaixo do ícone.
 - **Comportamento de popup**: clicar fora da janela a esconde (o app continua rodando, pronto para reabrir). Em X11 a janela só se fecha quando o ponteiro está fora dela, sem clique ou digitação recente, e o foco continua perdido depois de um instante — perder o foco com o mouse ainda sobre a janela (o compositor trocando de janela, uma notificação) não fecha nada. No Wayland (o app roda via XWayland) a posição do ponteiro não é confiável, então a decisão fica só com o foco e com a carência de entrada. Enquanto o editor de evento ou os ajustes estiverem abertos ela não se fecha sozinha, para não perder o que foi digitado. **Ajustes → Janela** tem a opção *Fechar ao clicar fora*, e `Esc` fecha a janela (ou o diálogo aberto). `AGENDA_KEEP_OPEN=1` desliga esse fechamento automático (útil para depuração).
 - **Representação completa** (quando solto na área de trabalho): data por extenso, eventos de hoje com horário e botões para abrir o app ou sincronizar.
 - **Tooltip**: quantidade de eventos de hoje e o próximo evento.
@@ -139,7 +141,7 @@ inclusive.
 | `AGENDA_START_HIDDEN` | — | Quando definida (`=1`, ou `--hidden`), sobe sem janela: processo quente para o primeiro clique ser imediato |
 | `AGENDA_TIMING` | — | Quando definida (`=1`), imprime os marcos do start (ms desde o início da JVM) no stderr |
 | `XDG_DATA_HOME` | `~/.local/share` | Onde fica `agenda/agenda.db` (SQLite, WAL) |
-| `XDG_CONFIG_HOME` | `~/.config` | Onde ficam `agenda/config.json`, `agenda/notify.json`, `agenda/window.json` e o `ipc-dir` publicado pelo app |
+| `XDG_CONFIG_HOME` | `~/.config` | Onde ficam `agenda/config.json`, `agenda/notify.json`, `agenda/window.json`, `agenda/holidays.json` e o `ipc-dir` publicado pelo app |
 | `XDG_CACHE_HOME` | `~/.cache` | Diretório de runtime alternativo quando não há `XDG_RUNTIME_DIR` |
 | `XDG_RUNTIME_DIR` | — | Arquivos de IPC (`agenda.toggle`, `agenda.sync`, `agenda.status.json`, `agenda.anchor`) |
 
@@ -153,13 +155,19 @@ A sincronização é opcional e configurada dentro do app, em **Ajustes → Sinc
 
 As credenciais ficam em `~/.config/agenda/config.json` (texto simples, permissão do usuário) — não versione esse arquivo.
 
+Os **feriados** têm seção própria, em **Ajustes → Feriados**: a busca automática (desligada por padrão, persistida em `~/.config/agenda/holidays.json`) baixa os feriados nacionais do ano na BrasilAPI na primeira abertura de cada mês e substitui só os baixados; os criados à mão pelo botão **Adicionar feriado** ficam. A tabela `holidays` é separada da de eventos e não é sincronizada com o hub.
+
 ## Sincronização
 
 O app é **local-first**: sem servidor configurado, tudo funciona e fica no SQLite local. Com o hub configurado, o `AgendaSyncEngine` envia eventos locais e puxa os remotos em `POST /api/v1/tools/agenda/sync`, usando:
 
 - conflito por **last-write-wins** no `updatedTime` do evento;
-- exclusões como tombstones (o hub guarda por 30 dias);
+- exclusões como **tombstones duráveis**: a exclusão não é enviada uma vez e esquecida, ela continua viajando em todo snapshot que o dispositivo publica (serve para o outro lado que estava offline e ainda não sabia da exclusão);
 - cursor próprio da Agenda (`agenda_sync_seq` no servidor), separado do cursor das notas.
+
+No campo de URL vale o endereço do servidor (`http://192.168.15.22:18765`, `sync.exemplo.com`). Um endpoint colado da documentação (`…/api/v1/tools/agenda/sync`, `…/v1/setup`) é aceito: o app corta no primeiro trecho de API e usa só a raiz.
+
+Servidor sem a rota de timers (hub antigo) responde 404 nesse stream: os **eventos continuam sincronizando** e o erro não é mostrado como falha de sync; basta atualizar o servidor para os timers voltarem a viajar.
 
 O formato dos DTOs e as regras de conflito estão em [`server/README.md`](../../server/README.md).
 
@@ -183,9 +191,9 @@ Com o app rodando — inclusive escondido, como o widget e o autostart o deixam 
 
 Os dois são configurados em **Ajustes → Notificações**. Antes do resumo, o app sincroniza quando o hub está configurado, então um evento criado no celular entra no resumo do desktop.
 
-O aviso é um **toast do próprio app**, não a notificação do Plasma: um cartão sem moldura no canto superior direito da tela que some sozinho em ~2 s. O título fica numa faixa mais escura que o corpo do cartão, para o cabeçalho se destacar do conteúdo. Uma **barra fina na base do cartão encolhe da esquerda para a direita** durante esses 2 s: é o próprio countdown do toast, e quando ela chega ao fim o cartão sai. Ela é desenhada pelo relógio (`toastProgress`, atualizada a cada 50 ms), não por frame de animação, então o cartão nunca fica além do tempo por causa de um frame perdido. Ele é uma janela separada (`AgendaToasts`), criada uma vez e apenas escondida — por isso aparece igualmente com a janela do app fechada, como o autostart a deixa — e **não é focável**, então aparecer não rouba o foco da agenda (que se esconderia achando que o usuário clicou fora). O título sai na cor de destaque nos avisos urgentes, que são os do fim de um assunto rápido; nesses a barra também usa a cor de destaque e toca o som de alarme do tema (`AlarmSound`, via `canberra-gtk-play`, `paplay`, `pw-play` ou `ffplay`, com o beep do toolkit como último recurso).
+O aviso é um **toast do próprio app**, não a notificação do Plasma: um cartão sem moldura no canto superior direito da tela que some sozinho em ~2 s. O título fica numa faixa mais escura que o corpo do cartão, para o cabeçalho se destacar do conteúdo. Uma **barra fina na base do cartão encolhe da esquerda para a direita** durante esses 2 s: é o próprio countdown do toast, e quando ela chega ao fim o cartão sai. Ela é desenhada pelo tempo **restante** (`toastProgressFromRemaining`, atualizada a cada 50 ms), não por frame de animação, então o cartão nunca fica além do tempo por causa de um frame perdido. **Com o ponteiro sobre o cartão o tempo congela**: a barra para e o toast não sai; quando o ponteiro sai, ela retoma de onde parou (`advanceRemaining`). Chegar com o ponteiro já no fim do fade traz o cartão de volta com mais 1,5 s. O ponteiro é verificado pelo próprio Compose (`hoverable` no cartão), não pela posição global da tela (`MouseInfo`): numa sessão Wayland o `MouseInfo` para de atualizar quando o ponteiro sai para uma janela Wayland nativa e o cartão ficaria "com o ponteiro em cima" para sempre, congelado. Ele é uma janela separada (`AgendaToasts`), criada uma vez e apenas escondida — por isso aparece igualmente com a janela do app fechada, como o autostart a deixa — e **não é focável**, então aparecer não rouba o foco da agenda (que se esconderia achando que o usuário clicou fora). O título sai na cor de destaque nos avisos urgentes, que são os do fim de um assunto rápido; nesses a barra também usa a cor de destaque e toca o som de alarme do tema (`AlarmSound`, via `canberra-gtk-play`, `paplay`, `pw-play` ou `ffplay`, com o beep do toolkit como último recurso).
 
-Sem ambiente gráfico não existe onde desenhar o toast, e aí o app cai para `notify-send`/`gdbus` no `org.freedesktop.Notifications` — nenhum dos dois é dependência obrigatória: sem eles o app continua funcionando, só não avisa. O que já foi mostrado fica em `~/.config/agenda/notify.json` (`lastDigestDay` e `sent`), o que evita repetir o resumo do dia ou o aviso de um evento.
+Sem ambiente gráfico não existe onde desenhar o toast, e aí o app cai para `notify-send`/`gdbus` no `org.freedesktop.Notifications` — nenhum dos dois é dependência obrigatória: sem eles o app continua funcionando, só não avisa. Com o servidor instalado, esse caminho devolve a notificação para ele, que também não tem tela: o aviso fica só no histórico. O que já foi mostrado fica em `~/.config/agenda/notify.json` (`lastDigestDay` e `sent`), o que evita repetir o resumo do dia ou o aviso de um evento.
 
 O `install.sh` também registra `~/.config/autostart/agenda.desktop`, que executa `agenda-toggle prewarm` no login: o app sobe **sem janela**, só para o processo (e as notificações) já estarem de pé. Remova esse arquivo para não iniciar junto com a sessão.
 
@@ -212,7 +220,34 @@ Ele é conservador de propósito — não substitui o `notify-send` de verdade:
 
 Para voltar atrás sem desinstalar nada: `./scripts/install.sh --no-notify-send` (remove o shim e mantém o app). O `uninstall` remove o shim junto.
 
-**O limite:** apps que falam com `org.freedesktop.Notifications` direto — Electron/Cursor, GTK, KDE Connect, os próprios serviços do Plasma — não passam por nenhum helper, porque quem recebe a chamada é o `plasmashell`. Convertê-los exigiria assumir esse serviço no lugar do Plasma, e junto iriam embora a central de notificações (histórico), o modo Não Perturbe, os botões de ação e a barra de progresso dos jobs. Por isso o Agenda cobre o que é dele e o que a sessão dispara por linha de comando, e deixa o resto com o Plasma.
+O shim não alcança apps que falam com `org.freedesktop.Notifications` direto — Electron/Cursor, Chromium/Logseq, o @Search — porque quem recebe a chamada é o `plasmashell`, não um binário do `PATH`. Para esses existe o servidor abaixo.
+
+### Servidor de notificações da sessão
+
+Com o servidor instalado, **toda** notificação da sessão passa a usar esse mesmo cartão, inclusive a de apps que nunca chamam `notify-send`:
+
+```bash
+atena-notify status                  # quem atende a interface e o estado do Não Perturbe
+atena-notify send "Título" "Corpo"   # teste rápido pelo caminho de verdade
+```
+
+O `atena-notifyd` responde em `org.freedesktop.Notifications` — o nome que o `plasmashell` também quer. O nome é **enfileirado, nunca roubado**: enquanto o shell roda ele continua atendendo, e no instante em que o shell solta o nome a fila entrega ao daemon. Por isso o `install.sh` reinicia o `plasmashell` uma vez, depois de subir o serviço. No sentido contrário, se o daemon morrer, o barramento devolve o nome ao `plasmashell` (que fica na fila) — as notificações voltam a funcionar no estilo antigo até ele voltar. O serviço é `systemd --user` (`~/.config/systemd/user/atena-notify.service`), com `Before=plasma-plasmashell.service` e `Restart=always`.
+
+O que é mantido em relação ao serviço do Plasma:
+
+| Recurso | Como funciona |
+| --- | --- |
+| **Botões de ação** | até 3 ações do cliente viram botões no cartão; o clique devolve `ActionInvoked(id, chave)` na interface, então "Open Cursor"/"View" funciona. `GetCapabilities` anuncia `actions`. |
+| **Não Perturbe** | `atena-notify dnd on\|off\|toggle` ou **Ajustes → Notificações**. Nada aparece, mas tudo continua no histórico. Vale para o app, para os scripts e para os outros programas. |
+| **Histórico** | uma linha JSON por notificação em `~/.local/share/atena-notify/history.jsonl` (últimas 500). `atena-notify history [N]` e `atena-notify clear`. |
+| **Fechar / substituir** | `CloseNotification` remove o cartão e emite `NotificationClosed(3)`; `replaces_id` fecha o anterior em vez de empilhar. |
+| **Tempo de vida** | o `expire_timeout` do cliente, limitado a 30 s; sem valor, 4 s (9 s quando há botões). O cartão desenha o próprio countdown e o servidor emite `NotificationClosed(1)` no fim. |
+
+O contrato com o app é por arquivos, como o resto do IPC: o servidor escreve `notify/<id>.json` em `$XDG_RUNTIME_DIR/agenda/`, o app desenha e devolve `notify-out/<id>.<ação>` (ou `<id>.__closed`) com `expired`/`dismissed`. Sem o app rodando o servidor chama `agenda-toggle prewarm` e guarda a notificação até ele subir; passados 5 minutos o pedido é descartado, como no spool de scripts.
+
+Requisitos: `python3` com `dbus` e `gi` (pacotes `python-dbus` e `python-gobject`). Faltando qualquer um, o `install.sh` avisa e mantém o servidor do Plasma (e o shim).
+
+Para voltar ao comportamento antigo sem desinstalar: `./scripts/install.sh --no-notify-server` (para o serviço, devolve o nome ao Plasma e reinstall o shim). Só parar o serviço com `systemctl --user stop atena-notify` devolve o nome na hora, mas o `Restart=always` o sobe de novo. O `uninstall` remove o serviço, o daemon e o CLI, e mantém o histórico e o flag do Não Perturbe em `~/.local/share`/`~/.config`.
 
 ## Estrutura
 
@@ -224,6 +259,7 @@ linux/
 │   └── ui/         # Compose Desktop (tema KDE, mês, eventos, formulários)
 ├── app/src/test/   # testes de domínio, sync e posicionamento
 ├── kde/agenda-widget/  # plasmoid: metadata.json + contents/ui/main.qml
+├── notifyd/        # atena-notifyd (servidor D-Bus) e atena-notify (dnd/histórico)
 └── scripts/        # install.sh, agenda-toggle, agenda-toast e o shim do notify-send
 ```
 
@@ -231,12 +267,14 @@ linux/
 
 - **Widget não aparece em “Adicionar widgets…”**: rode `./scripts/install.sh` **sem sudo** (usa `kpackagetool6`) e reinicie o `plasma-plasmashell`. Sob `sudo`, o widget é instalado em `/root/.local` e fica invisível para a sua sessão.
 - **Widget mostra “error loading”**: rode `qmllint` no `main.qml`; um tipo de Plasma 5 (`PlasmaCore.IconItem`) no QML quebra o carregamento no Plasma 6.
+- **Mês e dia da semana em inglês** (`Thu, 26 de Nov`): o runtime embutido foi gerado sem o módulo `jdk.localedata`, e aí `Locale.forLanguageTag("pt-BR")` cai no inglês. Ele está na lista de `modules()` em `app/build.gradle.kts`; reinstale (`./scripts/install.sh`) e confira com `grep -o jdk.localedata ~/.local/opt/agenda/lib/runtime/release`.
 - **Clicar não abre nada**: rode `~/.local/bin/agenda-toggle status` e `pgrep -a agenda`. Se houver uma instância antiga de outra sessão (teste, outro `HOME`), mate com `pkill -x agenda`: ela segura o lock de instância única e o helper só toca o arquivo de toggle que *ela* observa. O helper só considera “rodando” um processo que use o mesmo diretório de IPC.
 - **Segunda janela não abre**: é intencional. O app é single-instance; a segunda execução vira um pedido de mostrar/esconder.
 - **Primeiro clique não abre**: era a corrida com o boot. O widget pré-aquece o app no carregamento do Plasma; se o clique chegasse durante esses ~2 s, o processo existia mas ainda não escutava, e o pedido era descartado. O app agora lê o timestamp do `agenda.toggle` antes de subir e abre quando a janela fica pronta. Sair de vez pelo `Alt+F4` também libera o lock na hora (o teardown do Skiko pode travar e o processo antigo engoliria o clique seguinte).
 - **Demora para abrir no primeiro clique**: o start do JVM/Compose leva ~2 s, então o app é mantido quente escondido. Rode `agenda-toggle prewarm` (o widget faz isso quando o Plasma carrega) e confira com `pgrep -a agenda` se o processo já está de pé. Para medir o start, `AGENDA_TIMING=1 ~/.local/opt/agenda/bin/agenda` imprime cada etapa em ms no stderr.
 - **A janela aparece no Ctrl+Tab/Alt+Tab e na barra de tarefas**: o script do KWin (`~/.local/share/kwin/scripts/agenda-widget`) marca a janela com `skipTaskbar`, `skipPager` e `skipSwitcher`. Ele é habilitado pelo instalador em **Configurações do sistema → Scripts do KWin** (`agenda-widgetEnabled=true` no `kwinrc`). Se a janela voltar a aparecer depois de atualizar o projeto, saia e entre na sessão: o KWin só relê o JS de um script que já estava carregado ao iniciar o compositor.
 - **Sincronização falha com token recusado**: regerar o token no hub e salvar de novo em **Ajustes → Sincronização**.
+- **Sincronização falha com HTTP 404**: quase sempre é a URL com um endpoint colado (`…/api/v1/tools/agenda/sync`) ou um servidor antigo. A partir desta versão o endpoint colado é cortado sozinho; se ainda aparecer, rode `curl -s -o /dev/null -w '%{http_code}\n' -X POST <servidor>/api/v1/tools/agenda/sync` e compare com `…/timers/sync` — `404` só no de timers significa servidor sem essa rota (os eventos seguem sincronizando; atualize o servidor para os timers voltarem).
 - **Nenhum aviso aparece**: o toast é uma janela do próprio app e não depende de `notify-send`. Procure `agenda: toast failed` no stderr do app (ele cai para `notify-send`/`gdbus` nesse caso) e, se nem isso funcionar, confira se o servidor de notificações responde com `gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.GetServerInformation`. Sem aviso, o próximo ciclo tenta de novo (nada é marcado como enviado). Lembre também de desligar o modo Não Perturbe do Plasma — ele silencia o som do alarme.
 - **Toast some rápido demais / não dá tempo de ler**: são 2 s por decisão de projeto; o resumo do dia também passa por ele, então a lista longa aparece cortada em duas linhas. Para ver de novo, abra a janela do app.
 - **Ainda aparecem notificações do Plasma**: podem ser as de apps que falam direto com `org.freedesktop.Notifications` (Cursor, apps GTK, KDE Connect, serviços do Plasma) — veja o limite em [Toasts de fora do app](#toasts-de-fora-do-app). Mas se aparecer o nome do app como `notify-send` (por exemplo, um widget ou um atalho do menu chamando `notify-send`), o shim foi pulado: `~/.local/bin` não está no `PATH` da sessão gráfica. Confira com `systemctl --user show-environment | grep ^PATH=` e rode `scripts/install-kde-arch.sh` + `systemctl --user restart plasma-plasmashell`.

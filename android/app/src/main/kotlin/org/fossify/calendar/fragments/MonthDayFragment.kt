@@ -7,12 +7,14 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.fragment.app.Fragment
+import org.fossify.calendar.R
 import org.fossify.calendar.activities.MainActivity
 import org.fossify.calendar.activities.SimpleActivity
 import org.fossify.calendar.adapters.EventListAdapter
 import org.fossify.calendar.databinding.FragmentMonthDayBinding
-import org.fossify.calendar.extensions.*
-import org.fossify.calendar.helpers.Config
+import org.fossify.calendar.databinding.TopNavigationBinding
+import org.fossify.calendar.dialogs.AddHolidayDialog
+import org.fossify.calendar.extensions.*import org.fossify.calendar.helpers.Config
 import org.fossify.calendar.helpers.DAY_CODE
 import org.fossify.calendar.helpers.Formatter
 import org.fossify.calendar.helpers.Formatter.YEAR_PATTERN
@@ -22,6 +24,7 @@ import org.fossify.calendar.interfaces.NavigationListener
 import org.fossify.calendar.models.DayMonthly
 import org.fossify.calendar.models.Event
 import org.fossify.calendar.models.ListEvent
+import org.fossify.commons.extensions.applyColorFilter
 import org.fossify.commons.extensions.areSystemAnimationsEnabled
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.getProperTextColor
@@ -41,21 +44,27 @@ class MonthDayFragment : Fragment(), MonthlyCalendar, RefreshRecyclerViewListene
 
     private lateinit var mRes: Resources
     private lateinit var binding: FragmentMonthDayBinding
+    private lateinit var topNavigationBinding: TopNavigationBinding
     private lateinit var mConfig: Config
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         binding = FragmentMonthDayBinding.inflate(inflater, container, false)
+        topNavigationBinding = TopNavigationBinding.bind(binding.root)
         mRes = resources
         mPackageName = requireActivity().packageName
         mDayCode = requireArguments().getString(DAY_CODE)!!
+        mSelectedDayCode = initialSelectedDayCode(mDayCode)
 
-        val shownMonthDateTime = Formatter.getDateTimeFromCode(mDayCode)
-        binding.monthDaySelectedDayLabel.apply {
-            text = getMonthLabel(shownMonthDateTime)
+        // Until the events arrive the label names the month; the selected day
+        // replaces it as soon as the list below is filled.
+        topNavigationBinding.topValue.apply {
+            text = getMonthLabel(Formatter.getDateTimeFromCode(mDayCode))
             setOnClickListener {
                 (activity as MainActivity).showGoToDateDialog()
             }
         }
+        binding.monthDaySelectedDayLabel.text =
+            Formatter.getDateFromCode(requireActivity(), mSelectedDayCode, false)
 
         mConfig = requireContext().config
         storeStateVariables()
@@ -103,10 +112,22 @@ class MonthDayFragment : Fragment(), MonthlyCalendar, RefreshRecyclerViewListene
         mLastHash = newHash
 
         activity?.runOnUiThread {
+            topNavigationBinding.topValue.apply {
+                text = month
+                contentDescription = text
+
+                if (activity != null) {
+                    setTextColor(requireActivity().getProperTextColor())
+                }
+            }
             binding.monthDayViewWrapper.updateDays(days, false) {
                 mSelectedDayCode = it.code
+                // Keeps the highlight on the day the user tapped when the
+                // month is redrawn by a later refresh.
+                binding.monthDayViewWrapper.selectDay(it.code)
                 updateVisibleEvents()
             }
+            binding.monthDayViewWrapper.selectDay(mSelectedDayCode)
         }
 
         refreshItems()
@@ -167,6 +188,51 @@ class MonthDayFragment : Fragment(), MonthlyCalendar, RefreshRecyclerViewListene
             monthDaySelectedDayLabel.setTextColor(textColor)
             monthDayNoEventsPlaceholder.setTextColor(textColor)
         }
+
+        // Same wording as the desktop app: the plus, then the label.
+        binding.monthDayNewEvent?.apply {
+            text = "+  ${getString(R.string.new_event)}"
+            setOnClickListener {
+                (activity as? MainActivity)?.openNewEvent()
+            }
+        }
+
+        binding.monthDayAddHoliday?.apply {
+            setOnClickListener {
+                val mainActivity = activity as? MainActivity ?: return@setOnClickListener
+                AddHolidayDialog(
+                    activity = mainActivity,
+                    initialDayCode = mSelectedDayCode.ifEmpty { mDayCode },
+                    onSaved = { updateCalendar() }
+                )
+            }
+        }
+
+        topNavigationBinding.apply {
+            topLeftArrow.apply {
+                applyColorFilter(textColor)
+                background = null
+                setOnClickListener { listener?.goLeft() }
+
+                val pointerLeft = requireContext().getDrawable(org.fossify.commons.R.drawable.ic_chevron_left_vector)
+                pointerLeft?.isAutoMirrored = true
+                setImageDrawable(pointerLeft)
+                contentDescription = getString(org.fossify.calendar.R.string.accessibility_previous_month)
+            }
+
+            topRightArrow.apply {
+                applyColorFilter(textColor)
+                background = null
+                setOnClickListener { listener?.goRight() }
+
+                val pointerRight = requireContext().getDrawable(org.fossify.commons.R.drawable.ic_chevron_right_vector)
+                pointerRight?.isAutoMirrored = true
+                setImageDrawable(pointerRight)
+                contentDescription = getString(org.fossify.calendar.R.string.accessibility_next_month)
+            }
+
+            topValue.setTextColor(textColor)
+        }
     }
 
     fun printCurrentView() {}
@@ -180,6 +246,22 @@ class MonthDayFragment : Fragment(), MonthlyCalendar, RefreshRecyclerViewListene
             month += " $targetYear"
         }
         return month
+    }
+
+    /**
+     * The list under the grid is about one day, so a month opens with a day
+     * already selected: today when the shown month contains it, the 1st
+     * otherwise. Without this the label showed the month name and the list
+     * mixed every event of the month.
+     */
+    private fun initialSelectedDayCode(monthCode: String): String {
+        val shownMonth = Formatter.getDateTimeFromCode(monthCode)
+        val today = DateTime()
+        return if (shownMonth.year == today.year && shownMonth.monthOfYear == today.monthOfYear) {
+            Formatter.getTodayCode()
+        } else {
+            shownMonth.withDayOfMonth(1).toString(Formatter.DAYCODE_PATTERN)
+        }
     }
 
     override fun refreshItems() {

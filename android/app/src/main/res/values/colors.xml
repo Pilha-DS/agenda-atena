@@ -2,6 +2,24 @@
 <resources>
     <color name="red_text">@color/md_red_400_dark</color>
     <color name="default_birthdays_color">@color/md_blue_800</color>
-    <color name="default_holidays_color">@color/md_green_700</color>
+    <color name="default_holidays_color">@color/holiday_orange</color>
     <color name="default_anniversaries_color">@color/md_red_400_dark</color>
+    <!-- Warm amber used for holidays: the day grid and the holiday buttons.
+         This is a content color (calendar/holiday), not the app's brand
+         accent — the accent is the Atena amber defined below. -->
+    <color name="holiday_orange">#E8912D</color>
+
+    <!-- Atena identity: the app's primary color is the ecosystem amber.
+         Fossify still lets the user pick another color in Settings; these are
+         only the defaults Android resolves when nothing was saved. The
+         you_* override keeps the accent amber even in dynamic (Material You)
+         mode, without changing the rest of the wallpaper palette. -->
+    <color name="atena_amber">#FFF0B429</color>
+    <color name="atena_amber_deep">#FF8A5A00</color>
+    <color name="color_primary">@color/atena_amber</color>
+    <color name="color_primary_dark">@color/atena_amber_deep</color>
+    <color name="default_primary_color">@color/atena_amber</color>
+    <color name="default_accent_color">@color/atena_amber</color>
+    <color name="default_app_icon_color">@color/atena_amber</color>
+    <color name="you_primary_color">@color/atena_amber</color>
 </resources>

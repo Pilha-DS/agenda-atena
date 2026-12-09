@@ -26,9 +26,12 @@ class DeleteEventDialog(
         binding.apply {
             deleteEventRepeatDescription.beVisibleIf(hasRepeatableEvent)
             deleteEventRadioView.beVisibleIf(hasRepeatableEvent)
-            if (!hasRepeatableEvent) {
-                deleteEventRadioView.check(R.id.delete_event_all)
-            }
+
+            // "Delete this one only" is the rare case. The layout preselects it, so
+            // confirming without reading the options deleted a single occurrence and
+            // left the rest of the series alive, forcing the user to delete every
+            // Sunday one by one. Deleting the whole series is the safe default.
+            deleteEventRadioView.check(R.id.delete_event_all)
 
             if (eventIds.size > 1) {
                 deleteEventRepeatDescription.setText(R.string.selection_contains_repetition)

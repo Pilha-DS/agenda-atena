@@ -27,8 +27,15 @@ interface AgendaSyncDao {
     @Query("SELECT * FROM agenda_sync_tombstones")
     fun getTombstones(): List<AgendaSyncTombstone>
 
+    /** Deletions not yet carried by a published snapshot; the reason to publish. */
+    @Query("SELECT * FROM agenda_sync_tombstones WHERE published = 0")
+    fun getUnpublishedTombstones(): List<AgendaSyncTombstone>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertTombstone(tombstone: AgendaSyncTombstone)
+
+    @Query("UPDATE agenda_sync_tombstones SET published = 1 WHERE uuid IN (:uuids)")
+    fun markTombstonesPublished(uuids: List<String>)
 
     @Query("DELETE FROM agenda_sync_tombstones WHERE uuid = :uuid")
     fun deleteTombstone(uuid: String)

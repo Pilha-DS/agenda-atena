@@ -29,6 +29,8 @@ const val YEAR_LABEL = "year"
 const val EVENT_ID = "event_id"
 const val IS_DUPLICATE_INTENT = "is_duplicate_intent"
 const val EVENT_OCCURRENCE_TS = "event_occurrence_ts"
+const val EVENT_LEAD_SECONDS = "event_lead_seconds"
+const val EVENT_ALARM_SNOOZED = "event_alarm_snoozed"
 const val IS_TASK_COMPLETED = "is_task_completed"
 const val NEW_EVENT_START_TS = "new_event_start_ts"
 const val WEEK_START_TIMESTAMP = "week_start_timestamp"
@@ -94,6 +96,7 @@ const val VIBRATE = "vibrate"
 const val REMINDER_SOUND_URI = "reminder_sound_uri"
 const val REMINDER_SOUND_TITLE = "reminder_sound_title"
 const val VIEW = "view"
+const val DEFAULT_VIEW_MIGRATED = "default_view_migrated"
 const val LAST_EVENT_REMINDER_MINUTES = "reminder_minutes"
 const val LAST_EVENT_REMINDER_MINUTES_2 = "reminder_minutes_2"
 const val LAST_EVENT_REMINDER_MINUTES_3 = "reminder_minutes_3"
@@ -104,6 +107,15 @@ const val HOLIDAY_REMINDERS = "holiday_reminders"
 const val HOLIDAY_DATA_VERSION = "holiday_data_version"
 const val HOLIDAY_MANAGEMENT_NOTICE = "holiday_management_notice"
 const val MANAGED_HOLIDAY_PREFIX = "managed-holiday:"
+
+// BrasilAPI holidays: fetched once a month, kept apart from the ICS import.
+const val BRASILAPI_HOLIDAY_AUTO = "brasilapi_holiday_auto"
+const val BRASILAPI_HOLIDAY_REGION = "brasilapi_holiday_region"
+const val BRASILAPI_HOLIDAY_LAST_FETCH_DAY = "brasilapi_holiday_last_fetch_day"
+const val BRASILAPI_HOLIDAY_LAST_ATTEMPT_DAY = "brasilapi_holiday_last_attempt_day"
+const val BRASILAPI_HOLIDAY_REGION_BRAZIL = "BR"
+const val BRASILAPI_HOLIDAY_API_PREFIX = "brasilapi-holiday:api:"
+const val BRASILAPI_HOLIDAY_MANUAL_PREFIX = "brasilapi-holiday:manual:"
 
 // Atena Hub sync
 const val AGENDA_SYNC_URL = "agenda_sync_url"
@@ -117,9 +129,17 @@ const val AGENDA_SYNC_PATH = "/api/v1/tools/agenda/sync"
 const val AGENDA_TIMERS_SYNC_PATH = "/api/v1/tools/agenda/timers/sync"
 const val AGENDA_TIMER_CURSOR = "agenda_timer_cursor"
 const val AGENDA_SYNC_PING_PATH = "/api/v1/ping"
+// Atena Protocol v1: the three combinable methods (embedded, service, hub)
+const val AGENDA_STREAM_MODES = "agenda_stream_modes"
+const val AGENDA_STREAM_EMBEDDED_TOKEN = "agenda_stream_embedded_token"
+const val AGENDA_STREAM_HUB_URL = "agenda_stream_hub_url"
+const val AGENDA_STREAM_HUB_TOKEN = "agenda_stream_hub_token"
 const val AGENDA_SYNC_WORK = "agenda_sync_work"
 const val AGENDA_SYNC_PERIODIC_WORK = "agenda_sync_periodic_work"
-const val AGENDA_SYNC_INTERVAL_MINUTES = 30L
+/** In-process pull while the app is alive (same rhythm as Linux). */
+const val AGENDA_SYNC_INTERVAL_MS = 10_000L
+/** WorkManager fallback when the process is dead (platform minimum is 15 min). */
+const val AGENDA_SYNC_INTERVAL_MINUTES = 15L
 
 // Day notifications (digest in the morning + a heads-up before each event)
 const val AGENDA_NOTIFY_ENABLED = "agenda_notify_enabled"
@@ -136,6 +156,12 @@ const val AGENDA_NOTIFY_CHANNEL_ID = "agenda_notifications"
 const val AGENDA_NOTIFY_DIGEST_ID = 40_001
 const val AGENDA_NOTIFY_DEFAULT_DIGEST_AT = 7 * 60
 const val AGENDA_NOTIFY_DEFAULT_LEAD = 10
+
+/** Clock-style event alarm: a looping ringtone, stopped by the user. */
+const val AGENDA_ALARM_CHANNEL_ID = "agenda_event_alarm"
+const val AGENDA_ALARM_NOTIFICATION_ID = 40_002
+const val AGENDA_ALARM_STOP = "org.fossify.calendar.action.AGENDA_ALARM_STOP"
+const val AGENDA_ALARM_SNOOZE = "org.fossify.calendar.action.AGENDA_ALARM_SNOOZE"
 const val LIST_WIDGET_VIEW_TO_OPEN = "list_widget_view_to_open"
 const val CALDAV_SYNC = "caldav_sync"
 const val CALDAV_SYNCED_CALENDAR_IDS = "caldav_synced_calendar_ids"

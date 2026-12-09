@@ -46,10 +46,23 @@ data class SyncConfig(
      * Prefer opaque bus sync on the local daemon; falls back to Sync Adapter.
      * Env `ATENA_BUS_MESSAGING=0` forces adapter-only.
      */
-    val busMessagingEnabled: Boolean = true
+    val busMessagingEnabled: Boolean = true,
+    /**
+     * Atena Protocol v1 methods (`EMBEDDED`, `SERVICE`, `HUB`). Empty keeps
+     * the legacy adapter/bus sync exactly as it was.
+     */
+    val streamModes: Set<String> = emptySet(),
+    /** Pairing secret of this computer's embedded server. */
+    val embeddedToken: String = "",
+    /** The hub used directly by the app (HUB method), not the daemon fallback. */
+    val hubStreamUrl: String = "",
+    val hubStreamToken: String = ""
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && token.isNotBlank()
+
+    val hasStreams: Boolean
+        get() = streamModes.isNotEmpty()
 
     fun busMessagingActive(): Boolean {
         if (System.getenv("ATENA_BUS_MESSAGING") == "0") return false

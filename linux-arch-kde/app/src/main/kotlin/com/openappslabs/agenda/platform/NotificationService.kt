@@ -22,6 +22,7 @@ import com.openappslabs.agenda.data.notify.NotifyConfig
 import com.openappslabs.agenda.data.notify.NotifyPlan
 import com.openappslabs.agenda.data.notify.NotifyPreferences
 import com.openappslabs.agenda.data.repository.EventRepository
+import com.openappslabs.agenda.ui.i18n.Strings
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -42,7 +43,12 @@ class NotificationService(
     private val notifier: (title: String, body: String) -> Boolean = AgendaToasts::show,
     private val sync: () -> Unit = {},
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
-    private val tickMillis: Long = TICK_MS
+    private val tickMillis: Long = TICK_MS,
+    /**
+     * The clock-style sound of a reminder: repeats until stopped or the safety
+     * deadline. Injected so a test does not play anything.
+     */
+    private val ringAlarm: (title: String, body: String) -> Unit = ::showClockAlarm
 ) {
 
     @Volatile
@@ -112,11 +118,16 @@ class NotificationService(
         val due = NotifyPlan.dueReminders(events, nowMillis, config)
         val day = now.toLocalDate()
         for (event in due) {
-            if (!notifier(reminderTitle(event, config), reminderBody(event))) {
+            val title = reminderTitle(event, config)
+            val body = reminderBody(event)
+            if (!notifier(title, body)) {
                 // Without a notification there is nothing to remember: the next
                 // tick tries again instead of silently skipping the event.
                 continue
             }
+            // Like the phone's clock: the event does not get a chime, it gets an
+            // alarm that rings until it is turned off.
+            ringAlarm(title, body)
             preferences.update { current ->
                 current.copy(
                     sent = NotifyPlan.pruneSent(current.sent + NotifyPlan.key(event), day).distinct()
@@ -142,3 +153,27 @@ class NotificationService(
         const val TICK_MS = 30_000L
     }
 }
+
+/**
+ * The repeating sound plus the card that carries the "stop" button.
+ *
+ * Top level on purpose: it is the default of a constructor parameter, which
+ * cannot reference a member of the instance being built.
+ */
+private fun showClockAlarm(title: String, body: String) {
+    if (DndFlag.isEnabled()) return
+    AlarmRinger.start()
+    AgendaToasts.show(
+        ToastNotification(
+            title = title,
+            body = body,
+            urgent = true,
+            timeoutMs = AlarmRinger.MAX_RING_MS,
+            actions = listOf(ToastAction(ALARM_ACTION_STOP, Strings.stopAlarm))
+        )
+    ) { key ->
+        if (key == ALARM_ACTION_STOP) AlarmRinger.stop()
+    }
+}
+
+private const val ALARM_ACTION_STOP = "stop"

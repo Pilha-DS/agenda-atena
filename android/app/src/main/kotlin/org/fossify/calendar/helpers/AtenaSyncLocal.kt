@@ -1,5 +1,6 @@
 package org.fossify.calendar.helpers
 
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
@@ -64,6 +65,29 @@ object AtenaSyncLocal {
             url = json.optString("url"),
             configured = json.optBoolean("configured")
         )
+    }
+
+    /**
+     * True when the daemon at [baseUrl] serves the Atena Protocol v1 app
+     * streams. Older daemons answer 404, and the app must stay on the legacy
+     * document sync in that case.
+     */
+    fun supportsAppStreams(baseUrl: String, token: String): Boolean = runCatching {
+        request(baseUrl.trimEnd('/') + "/v1/apps", method = "GET", token = token)
+        true
+    }.getOrDefault(false)
+
+    /**
+     * Automatic mode should not silently stay on the legacy protocol when the
+     * device's daemon already supports streams: flipping SERVICE on here is
+     * what makes the local daemon replication carry notes, events and timers.
+     */
+    private fun adoptAppStreams(config: Config) {
+        if (config.agendaStreamModes.isNotBlank()) return
+        if (config.agendaSyncUrl.isBlank() || config.agendaSyncToken.isBlank()) return
+        if (!supportsAppStreams(config.agendaSyncUrl, config.agendaSyncToken)) return
+        config.agendaStreamModes = "SERVICE"
+        Log.i("AgendaSync", "local daemon supports app streams; using SERVICE")
     }
 
     fun isLocalDaemon(url: String): Boolean {
@@ -213,8 +237,13 @@ object AtenaSyncLocal {
             }
             runCatching {
                 registerAgendaInstance(config)
-                if (busMessagingActive(config)) ensurePeerGrants(config)
+            }.onSuccess {
+                Log.i("AgendaSync", "registered ${it.instanceId} on ${config.agendaSyncUrl}")
+            }.onFailure {
+                Log.w("AgendaSync", "instance register failed on ${config.agendaSyncUrl}", it)
             }
+            if (busMessagingActive(config)) runCatching { ensurePeerGrants(config) }
+            adoptAppStreams(config)
             return adopted
         }
         if (config.agendaSyncConfigured && !isLocalDaemon(config.agendaSyncUrl)) {
@@ -227,10 +256,15 @@ object AtenaSyncLocal {
         if (config.agendaSyncDeviceName.isBlank()) {
             config.agendaSyncDeviceName = setup.deviceName.ifBlank { "Agenda" }
         }
+        adoptAppStreams(config)
         runCatching {
             registerAgendaInstance(config)
-            if (busMessagingActive(config)) ensurePeerGrants(config)
+        }.onSuccess {
+            Log.i("AgendaSync", "registered ${it.instanceId} on ${config.agendaSyncUrl}")
+        }.onFailure {
+            Log.w("AgendaSync", "instance register failed on ${config.agendaSyncUrl}", it)
         }
+        if (busMessagingActive(config)) runCatching { ensurePeerGrants(config) }
         return true
     }
 

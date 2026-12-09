@@ -19,8 +19,12 @@ package com.openappslabs.agenda.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.TooltipArea
+import androidx.compose.foundation.TooltipPlacement
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,9 +34,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,8 +49,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openappslabs.agenda.data.model.Event
 import com.openappslabs.agenda.data.model.EventTimes
 import com.openappslabs.agenda.ui.i18n.Strings
 import java.time.LocalDate
@@ -60,6 +68,23 @@ private val Weekdays = listOf("dom.", "seg.", "ter.", "qua.", "qui.", "sex.", "s
 
 private val CellHeight = 34.dp
 private val CellShape = RoundedCornerShape(3.dp)
+
+/**
+ * Holidays borrow the selected-day treatment but in orange, so a day that is
+ * both selected and a holiday still reads as selected (blue border) and as a
+ * holiday (orange fill).
+ */
+val HolidayOrange = Color(0xFFE8912D)
+
+/**
+ * Resting the pointer on a day for this long shows the day's events, so the
+ * calendar answers "what is on that day?" without a click.
+ */
+private const val DayPreviewDelayMillis = 2000
+
+/** Rows in the preview; the rest becomes a "+ N eventos" line. */
+private const val DayPreviewMaxEvents = 5
+
 
 /**
  * Month grid shaped after the Plasma calendar: a quiet header with the month
@@ -166,10 +191,12 @@ private fun DaysGrid(state: AgendaState) {
                 week.forEach { date ->
                     DayCell(
                         modifier = Modifier.weight(1f),
+                        state = state,
                         date = date,
                         inMonth = YearMonth.from(date) == state.visibleMonth,
                         selected = date == state.selectedDate,
                         today = date == today,
+                        holiday = state.isHoliday(date),
                         count = state.dayCounts[date] ?: 0,
                         onClick = { state.select(date) }
                     )
@@ -180,13 +207,16 @@ private fun DaysGrid(state: AgendaState) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DayCell(
     modifier: Modifier,
+    state: AgendaState,
     date: LocalDate,
     inMonth: Boolean,
     selected: Boolean,
     today: Boolean,
+    holiday: Boolean,
     count: Int,
     onClick: () -> Unit
 ) {
@@ -196,51 +226,140 @@ private fun DayCell(
     val hovered by interaction.collectIsHoveredAsState()
 
     val textColor = when {
-        selected -> foreground
         !inMonth -> foreground.copy(alpha = 0.38f)
+        selected -> foreground
         today -> primary
         else -> foreground
     }
 
+    val background = when {
+        holiday && selected -> HolidayOrange.copy(alpha = 0.32f)
+        selected -> primary.copy(alpha = 0.30f)
+        holiday -> HolidayOrange.copy(alpha = if (inMonth) 0.26f else 0.14f)
+        hovered -> foreground.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+
+    val border = when {
+        selected -> primary
+        holiday -> HolidayOrange.copy(alpha = if (inMonth) 0.85f else 0.35f)
+        else -> null
+    }
+
     Box(modifier.height(CellHeight).padding(1.dp)) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(CellShape)
-                .background(
-                    when {
-                        selected -> primary.copy(alpha = 0.30f)
-                        hovered -> foreground.copy(alpha = 0.08f)
-                        else -> Color.Transparent
-                    }
-                )
-                .then(
-                    if (selected) Modifier.border(1.5.dp, primary, CellShape) else Modifier
-                )
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = onClick
-                ),
-            contentAlignment = Alignment.Center
+        TooltipArea(
+            tooltip = { DayPreview(state, date) },
+            delayMillis = DayPreviewDelayMillis,
+            // Below the pointer so the card never covers the day it describes.
+            tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(0.dp, 24.dp))
         ) {
-            Text(
-                text = date.dayOfMonth.toString(),
-                fontSize = 13.sp,
-                fontWeight = if (selected || today) FontWeight.Medium else FontWeight.Normal,
-                color = textColor
-            )
-            if (count > 0) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 4.dp)
-                        .size(3.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) primary else primary.copy(alpha = 0.75f))
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CellShape)
+                    .background(background)
+                    .then(
+                        if (border != null) Modifier.border(1.5.dp, border, CellShape) else Modifier
+                    )
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = onClick
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = date.dayOfMonth.toString(),
+                    fontSize = 13.sp,
+                    fontWeight = if (selected || today) FontWeight.Medium else FontWeight.Normal,
+                    color = textColor
                 )
+                if (count > 0) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp)
+                            .size(3.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) primary else primary.copy(alpha = 0.75f))
+                    )
+                }
             }
         }
+    }
+}
+
+/**
+ * What the hover preview shows: the day by name and its events, in the order
+ * the repository returns them (by start time, all-day first).
+ */
+@Composable
+private fun DayPreview(state: AgendaState, date: LocalDate) {
+    val events = state.eventsOn(date)
+    val holidays = state.holidaysOn(date)
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+
+    Surface(
+        modifier = Modifier.width(208.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = state.dayLabel(date),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            holidays.forEach { holiday ->
+                Text(
+                    text = holiday.name,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = HolidayOrange,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (events.isEmpty() && holidays.isEmpty()) {
+                Text(Strings.noEvents, fontSize = 12.sp, color = muted)
+            } else {
+                events.take(DayPreviewMaxEvents).forEach { event -> PreviewRow(event) }
+                val hidden = events.size - DayPreviewMaxEvents
+                if (hidden > 0) {
+                    Text(
+                        text = Strings.moreEvents(hidden),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewRow(event: Event) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = EventTimes.startLabel(event),
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+            maxLines = 1,
+            modifier = Modifier.width(58.dp)
+        )
+        Text(
+            text = event.title,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

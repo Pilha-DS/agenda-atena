@@ -19,7 +19,9 @@ enum class AgendaSyncErrorKind {
 class AgendaSyncException(
     val kind: AgendaSyncErrorKind,
     message: String,
-    cause: Throwable? = null
+    cause: Throwable? = null,
+    /** HTTP status, or 0 when the request never reached the server. */
+    val statusCode: Int = 0
 ) : Exception(message, cause)
 
 /**
@@ -146,14 +148,19 @@ class AgendaSyncClient {
         if (code == HTTP_UNAUTHORIZED || code == HTTP_FORBIDDEN) {
             throw AgendaSyncException(
                 AgendaSyncErrorKind.UNAUTHORIZED,
-                "the server rejected the token"
+                "the server rejected the token",
+                statusCode = code
             )
         }
 
         val detail = runCatching { JSONObject(body).optString("error") }
             .getOrNull()
             ?.takeIf { it.isNotEmpty() }
-        throw AgendaSyncException(AgendaSyncErrorKind.SERVER, detail ?: "HTTP $code")
+        throw AgendaSyncException(
+            AgendaSyncErrorKind.SERVER,
+            detail ?: "HTTP $code",
+            statusCode = code
+        )
     }
 
     private fun readStatusCode(connection: HttpURLConnection): Int = try {
@@ -195,6 +202,9 @@ class AgendaSyncClient {
          * while a public domain is almost always behind TLS, so the guess is
          * `http` for those and `https` for everything else. Typing the scheme
          * explicitly always wins.
+         *
+         * Anything from the first API path onwards is dropped: a pasted
+         * endpoint would otherwise be doubled and every request would 404.
          */
         fun baseUrl(raw: String): String {
             var value = raw.trim()
@@ -204,8 +214,17 @@ class AgendaSyncClient {
                 value = if (isLocalHost(host)) "http://$value" else "https://$value"
             }
             value = value.trimEnd('/')
-            value = value.removeSuffix(AGENDA_SYNC_PATH).removeSuffix("/api/v1")
+            value = stripApiPath(value)
             return value.trimEnd('/')
+        }
+
+        /** Cuts at `/api/v1` or `/v1/`, keeping a path prefix the server may need. */
+        private fun stripApiPath(url: String): String {
+            val api = url.indexOf("/api/v1")
+            if (api > 0) return url.substring(0, api)
+            val v1 = url.indexOf("/v1/")
+            if (v1 > 0) return url.substring(0, v1)
+            return url
         }
 
         /** localhost, 127.x, 10.x, 192.168.x, 172.16-31.x and *.local. */

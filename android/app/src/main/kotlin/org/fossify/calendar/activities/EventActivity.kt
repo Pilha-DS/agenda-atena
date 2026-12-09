@@ -49,6 +49,7 @@ import org.fossify.calendar.extensions.getNewEventTimestampFromCode
 import org.fossify.calendar.extensions.getRepetitionText
 import org.fossify.calendar.extensions.getShortDaysFromBitmask
 import org.fossify.calendar.extensions.isXMonthlyRepetition
+import org.fossify.calendar.extensions.REPEAT_WEEKDAYS_ITEM
 import org.fossify.calendar.extensions.isXWeeklyRepetition
 import org.fossify.calendar.extensions.isXYearlyRepetition
 import org.fossify.calendar.extensions.notifyEvent
@@ -99,6 +100,7 @@ import org.fossify.calendar.helpers.REPEAT_ORDER_WEEKDAY
 import org.fossify.calendar.helpers.REPEAT_ORDER_WEEKDAY_USE_LAST
 import org.fossify.calendar.helpers.REPEAT_RULE
 import org.fossify.calendar.helpers.REPEAT_SAME_DAY
+import org.fossify.calendar.helpers.WEEK
 import org.fossify.calendar.helpers.SOURCE_IMPORTED_ICS
 import org.fossify.calendar.helpers.SOURCE_SIMPLE_CALENDAR
 import org.fossify.calendar.helpers.START_TS
@@ -866,7 +868,33 @@ class EventActivity : SimpleActivity() {
 
     private fun showRepeatIntervalDialog() {
         showEventRepeatIntervalDialog(mRepeatInterval) {
-            setRepeatInterval(it)
+            if (it == REPEAT_WEEKDAYS_ITEM) {
+                pickRepeatWeekdays()
+            } else {
+                setRepeatInterval(it)
+            }
+        }
+    }
+
+    /**
+     * Weekly repetition on chosen days, reachable in one step from the
+     * repetition dialog instead of only after picking "Semanal" and tapping a
+     * second row. The event's own weekday is pre-checked, and deselecting
+     * everything simply turns the repetition off.
+     */
+    private fun pickRepeatWeekdays() {
+        val initialRule = if (mRepeatInterval.isXWeeklyRepetition()) {
+            mRepeatRule
+        } else {
+            1 shl (mEventStartDateTime.dayOfWeek - 1)
+        }
+        RepeatRuleWeeklyDialog(this, initialRule) { rule ->
+            if (rule == 0) {
+                setRepeatInterval(0)
+            } else {
+                setRepeatInterval(WEEK)
+                setRepeatRule(rule)
+            }
         }
     }
 

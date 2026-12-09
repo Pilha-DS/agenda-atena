@@ -1,6 +1,7 @@
 package org.fossify.calendar.helpers
 
 import android.content.Context
+import org.fossify.calendar.extensions.calendarsDB
 import org.fossify.calendar.extensions.eventsHelper
 import org.fossify.calendar.extensions.getProperDayIndexInWeek
 import org.fossify.calendar.extensions.isWeekendIndex
@@ -85,6 +86,8 @@ class MonthlyCalendarImpl(val callback: MonthlyCalendar, val context: Context) {
     // it works more often than not, don't touch
     private fun markDaysWithEvents(days: ArrayList<DayMonthly>) {
         val dayEvents = HashMap<String, ArrayList<Event>>()
+        val holidayCalendarId = context.calendarsDB.getLocalCalendarIdWithClass(HOLIDAY_EVENT)
+        val holidayDays = HashSet<String>()
         mEvents.forEach { event ->
             val startDateTime = Formatter.getDateTimeFromTS(event.startTS)
             val endDateTime = Formatter.getDateTimeFromTS(event.endTS)
@@ -96,18 +99,25 @@ class MonthlyCalendarImpl(val callback: MonthlyCalendar, val context: Context) {
             currDayEvents.add(event)
             dayEvents[dayCode] = currDayEvents
 
+            val isHoliday = holidayCalendarId != null && event.calendarId == holidayCalendarId
+            if (isHoliday) holidayDays.add(dayCode)
+
             while (Formatter.getDayCodeFromDateTime(currDay) != endCode) {
                 currDay = currDay.plusDays(1)
                 dayCode = Formatter.getDayCodeFromDateTime(currDay)
                 currDayEvents = dayEvents[dayCode] ?: ArrayList()
                 currDayEvents.add(event)
                 dayEvents[dayCode] = currDayEvents
+                // All-day events end at the next midnight (exclusive), so the
+                // trailing day must not turn orange.
+                if (isHoliday && currDay.isBefore(endDateTime)) holidayDays.add(dayCode)
             }
         }
 
         days.filter { dayEvents.keys.contains(it.code) }.forEach {
             it.dayEvents = dayEvents[it.code]!!
         }
+        days.forEach { it.isHoliday = holidayDays.contains(it.code) }
         callback.updateMonthlyCalendar(context, monthName, days, true, mTargetDate)
     }
 

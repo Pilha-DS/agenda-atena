@@ -158,6 +158,45 @@ class EventRepositoryTest {
     }
 
     @Test
+    fun published_deletion_keeps_travelling() {
+        val saved = repository.save(draft())
+        repository.delete(saved)
+
+        repository.markDeletionsPublished(listOf(saved.uuid))
+
+        // Not a reason to publish again...
+        assertTrue(repository.pendingDeletions().isEmpty())
+        // ...but still part of every snapshot this device sends, otherwise a
+        // device that missed the deletion would send the event back and
+        // resurrect it everywhere.
+        assertEquals(listOf(saved.uuid), repository.deletions().map { it.uuid })
+    }
+
+    @Test
+    fun pulled_deletion_for_an_unknown_event_is_remembered() {
+        repository.applyPulled(
+            events = emptyList(),
+            deletions = listOf(AgendaDeletionDto(uuid = "nunca-estave-aqui", deletedAt = 500))
+        )
+
+        assertEquals(listOf("nunca-estave-aqui"), repository.deletions().map { it.uuid })
+    }
+
+    @Test
+    fun another_device_resending_a_deleted_event_does_not_bring_it_back() {
+        val saved = repository.save(draft())
+        repository.delete(saved)
+
+        // The other device had not seen the deletion yet and sends its copy.
+        repository.applyPulled(
+            events = listOf(dto(saved.uuid, title = "volta?", updatedTime = saved.updatedTime)),
+            deletions = listOf(AgendaDeletionDto(uuid = saved.uuid, deletedAt = saved.updatedTime + 1))
+        )
+
+        assertNull(repository.find(saved.uuid))
+    }
+
+    @Test
     fun mark_synced_clears_the_pending_list() {
         val first = repository.save(draft())
         val second = repository.save(draft(title = "Outro", start = LocalTime.of(14, 0), end = LocalTime.of(15, 0)))

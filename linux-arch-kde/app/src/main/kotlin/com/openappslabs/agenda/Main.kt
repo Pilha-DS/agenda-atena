@@ -40,15 +40,21 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.openappslabs.agenda.data.holiday.HolidayApi
+import com.openappslabs.agenda.data.holiday.HolidayPreferences
+import com.openappslabs.agenda.data.holiday.HolidaySync
 import com.openappslabs.agenda.data.notify.NotifyPreferences
 import com.openappslabs.agenda.data.repository.EventRepository
+import com.openappslabs.agenda.data.repository.HolidayRepository
 import com.openappslabs.agenda.data.repository.QuickTimerRepository
 import com.openappslabs.agenda.data.source.AgendaDatabase
 import com.openappslabs.agenda.data.sync.AgendaSyncEngine
 import com.openappslabs.agenda.data.sync.SyncPreferences
 import com.openappslabs.agenda.platform.AgendaToasts
+import com.openappslabs.agenda.platform.HolidayService
 import com.openappslabs.agenda.platform.IpcBridge
 import com.openappslabs.agenda.platform.NotificationService
+import com.openappslabs.agenda.platform.NotificationSpool
 import com.openappslabs.agenda.platform.QuickTimerService
 import com.openappslabs.agenda.platform.Startup
 import com.openappslabs.agenda.platform.StatusPublisher
@@ -141,6 +147,7 @@ fun main(args: Array<String>) {
     }
     IpcBridge.publishRuntimeDir()
     ToastSpool.prepare()
+    NotificationSpool.prepare()
     Startup.mark("lock")
 
     // Skiko's native teardown can hang, and this process holds the
@@ -159,9 +166,12 @@ fun main(args: Array<String>) {
     val database = AgendaDatabase(Xdg.databaseFile)
     val repository = EventRepository(database)
     val timerRepository = QuickTimerRepository(database)
+    val holidayRepository = HolidayRepository(database)
     val preferences = SyncPreferences(Xdg.configFile)
     val notifyPreferences = NotifyPreferences(Xdg.notifyFile)
+    val holidayPreferences = HolidayPreferences(Xdg.holidayFile)
     val windowPreferences = WindowPreferences(Xdg.windowFile)
+    val holidaySync = HolidaySync(HolidayApi(), holidayRepository, holidayPreferences)
 
     // SQLite loads its native driver on the first connection. Doing that off
     // the UI thread means the window can be painted while the driver is still
@@ -189,9 +199,12 @@ fun main(args: Array<String>) {
             AgendaState(
                 repository = repository,
                 timerRepository = timerRepository,
+                holidayRepository = holidayRepository,
                 syncEngine = syncEngine,
                 preferences = preferences,
                 notifyPreferences = notifyPreferences,
+                holidayPreferences = holidayPreferences,
+                holidaySync = holidaySync,
                 windowPreferences = windowPreferences,
                 scope = scope,
                 onDataChanged = { statusPublisher.publish() }
@@ -342,6 +355,17 @@ fun main(args: Array<String>) {
             onDispose { timers.stop() }
         }
 
+        // The monthly holiday refresh also outlives the window: it only needs
+        // the process, which the panel keeps warm.
+        DisposableEffect(Unit) {
+            val holidays = HolidayService(
+                sync = holidaySync,
+                onChanged = { SwingUtilities.invokeLater { state.reloadHolidays() } }
+            )
+            holidays.start()
+            onDispose { holidays.stop() }
+        }
+
         // Auto-hide when the user goes elsewhere.
         //
         // A Swing timer, not a coroutine: it runs on the AWT event thread that
@@ -364,6 +388,7 @@ fun main(args: Array<String>) {
                 val autoHide = !forceKeepOpen &&
                     state.closeOnClickOutside &&
                     state.editor == null &&
+                    state.holidayEditor == null &&
                     !state.syncOpen
                 if (!isVisible || !autoHide) {
                     awaySince = 0L
@@ -439,6 +464,7 @@ fun main(args: Array<String>) {
             // written while the app was booting), then only when the spool
             // changes.
             var lastToastStamp = Long.MIN_VALUE
+            var lastNotifyStamp = Long.MIN_VALUE
             val thread = Thread({
                 while (!Thread.currentThread().isInterrupted) {
                     try {
@@ -462,6 +488,15 @@ fun main(args: Array<String>) {
                         lastToastStamp = toastStamp
                         for (toast in ToastSpool.drain()) {
                             AgendaToasts.show(toast.title, toast.body, toast.urgent)
+                        }
+                    }
+                    // Notifications from the session server: same card, but
+                    // with an id and possibly buttons it expects an answer for.
+                    val notifyStamp = NotificationSpool.stamp()
+                    if (notifyStamp != lastNotifyStamp) {
+                        lastNotifyStamp = notifyStamp
+                        for (notification in NotificationSpool.drain()) {
+                            AgendaToasts.show(notification)
                         }
                     }
                 }
@@ -507,6 +542,7 @@ fun main(args: Array<String>) {
                 } else {
                     // Esc backs out one level: dialog, then window.
                     when {
+                        state.holidayEditor != null -> { state.dismissHolidayEditor(); true }
                         state.editor != null -> { state.dismissEditor(); true }
                         state.syncOpen -> { state.closeSyncSettings(); true }
                         state.screen == AgendaScreen.Timers -> { state.showCalendar(); true }

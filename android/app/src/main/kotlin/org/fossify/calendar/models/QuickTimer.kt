@@ -30,10 +30,12 @@ data class QuickTimer(
 /**
  * A deletion waiting to be pushed. Kept after the timer row is gone, so the
  * hub learns about the deletion instead of handing the timer back on the next
- * pull.
+ * pull. Like the event tombstones, it is durable: [published] only says the
+ * deletion already went out, not that it can be forgotten.
  */
 @Entity(tableName = "quick_timer_tombstones")
 data class QuickTimerTombstone(
     @PrimaryKey @ColumnInfo(name = "uuid") val uuid: String,
-    @ColumnInfo(name = "deleted_at") val deletedAt: Long
+    @ColumnInfo(name = "deleted_at") val deletedAt: Long,
+    @ColumnInfo(name = "published") val published: Boolean = false
 )

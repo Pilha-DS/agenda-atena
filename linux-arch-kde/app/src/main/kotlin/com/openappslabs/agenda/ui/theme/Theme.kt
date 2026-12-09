@@ -87,7 +87,7 @@ fun readKdeColors(file: Path, darkFallback: Boolean = true): KdeColors {
 private fun fallback(isDark: Boolean): KdeColors = if (isDark) {
     KdeColors(
         isDark = true,
-        accent = Color(0xFF3DBAE9),
+        accent = Color(0xFFF0B429),
         background = Color(0xFF1D2022),
         surfaceVariant = Color(0xFF292C30),
         foreground = Color(0xFFEFF0F1),
@@ -96,7 +96,7 @@ private fun fallback(isDark: Boolean): KdeColors = if (isDark) {
 } else {
     KdeColors(
         isDark = false,
-        accent = Color(0xFF1D7FC4),
+        accent = Color(0xFF8A5A00),
         background = Color(0xFFFCFCFC),
         surfaceVariant = Color(0xFFEFF0F1),
         foreground = Color(0xFF232629),
@@ -172,7 +172,7 @@ private const val KDE_POLL_MS = 1_000L
 fun AgendaTheme(file: Path, content: @Composable () -> Unit) {
     val colors = rememberKdeColors(file)
 
-    val onAccent = if (colors.accent.luminance() > 0.6f) Color(0xFF101314) else Color.White
+    val onAccent = if (colors.accent.luminance() > 0.45f) Color(0xFF101314) else Color.White
     val muted = colors.foreground.copy(alpha = 0.72f)
     val outline = colors.foreground.copy(alpha = 0.24f)
 

@@ -14,34 +14,54 @@ import kotlin.test.assertEquals
 
 class ToastProgressTest {
 
-    private val start = 1_000_000L
     private val duration = 2_000L
 
     @Test
     fun starts_full() {
-        assertEquals(1f, toastProgress(start, start, duration))
+        assertEquals(1f, toastProgressFromRemaining(duration, duration))
     }
 
     @Test
-    fun shrinks_with_the_clock() {
-        assertEquals(0.75f, toastProgress(start, start + 500, duration))
-        assertEquals(0.5f, toastProgress(start, start + 1_000, duration))
-        assertEquals(0.25f, toastProgress(start, start + 1_500, duration))
+    fun shrinks_as_the_remaining_time_drops() {
+        assertEquals(0.75f, toastProgressFromRemaining(1_500, duration))
+        assertEquals(0.5f, toastProgressFromRemaining(1_000, duration))
+        assertEquals(0.25f, toastProgressFromRemaining(500, duration))
     }
 
     @Test
     fun ends_empty_and_never_goes_below_zero() {
-        assertEquals(0f, toastProgress(start, start + duration, duration))
-        assertEquals(0f, toastProgress(start, start + 5 * duration, duration))
-    }
-
-    @Test
-    fun a_clock_that_went_backwards_does_not_overflow() {
-        assertEquals(1f, toastProgress(start, start - 1_000, duration))
+        assertEquals(0f, toastProgressFromRemaining(0, duration))
+        assertEquals(0f, toastProgressFromRemaining(-5_000, duration))
     }
 
     @Test
     fun a_zero_duration_is_never_full() {
-        assertEquals(0f, toastProgress(start, start, 0L))
+        assertEquals(0f, toastProgressFromRemaining(0, 0L))
+    }
+
+    @Test
+    fun time_runs_while_the_pointer_is_away() {
+        assertEquals(1_500L, advanceRemaining(2_000, 500, hovered = false))
+    }
+
+    @Test
+    fun time_freezes_while_the_pointer_is_over_the_card() {
+        var remaining = 2_000L
+        repeat(40) {
+            remaining = advanceRemaining(remaining, 50, hovered = true)
+        }
+        assertEquals(2_000L, remaining)
+        // And it resumes from exactly where it stopped.
+        assertEquals(1_950L, advanceRemaining(remaining, 50, hovered = false))
+    }
+
+    @Test
+    fun a_delayed_tick_shortens_instead_of_stretching_the_toast() {
+        assertEquals(0L, advanceRemaining(100, 5_000, hovered = false))
+    }
+
+    @Test
+    fun a_clock_that_went_backwards_does_not_add_time() {
+        assertEquals(1_000L, advanceRemaining(1_000, -500, hovered = false))
     }
 }

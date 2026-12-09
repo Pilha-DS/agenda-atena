@@ -36,6 +36,7 @@ import org.fossify.calendar.activities.TaskActivity
 import org.fossify.calendar.databases.EventsDatabase
 import org.fossify.calendar.databinding.DayMonthlyEventViewBinding
 import org.fossify.calendar.helpers.ACTION_MARK_COMPLETED
+import org.fossify.calendar.helpers.AgendaAlarms
 import org.fossify.calendar.helpers.AUTOMATIC_BACKUP_REQUEST_CODE
 import org.fossify.calendar.helpers.CalDAVHelper
 import org.fossify.calendar.helpers.Config
@@ -199,6 +200,9 @@ fun Context.scheduleAllEvents() {
 fun Context.scheduleNextEventReminder(event: Event, showToasts: Boolean) {
     val validReminders = event.getReminders().filter { it.type == REMINDER_NOTIFICATION }
     if (validReminders.isEmpty()) {
+        // Atena: the clock-style alarm does not depend on a Fossify reminder,
+        // so an event without one still rings before it starts.
+        AgendaAlarms.scheduleFromEvent(this, event)
         if (showToasts) {
             toast(org.fossify.commons.R.string.saving)
         }
@@ -208,11 +212,21 @@ fun Context.scheduleNextEventReminder(event: Event, showToasts: Boolean) {
     val now = getNowSeconds()
     val reminderSeconds = validReminders.reversed().map { it.minutes * 60 }
     val isTask = event.isTask()
+    // The clock-style alarm posts the only notification for this event, snooze
+    // included, so the ordinary reminder must not be scheduled on top of it.
+    val alarmOwnsTheReminder = AgendaAlarms.covers(this, event)
     eventsHelper.getEvents(now, now + YEAR, event.id!!, false) { events ->
         if (events.isNotEmpty()) {
             for (curEvent in events) {
                 if (isTask && curEvent.isTaskCompleted()) {
                     // skip scheduling reminders for completed tasks
+                    continue
+                }
+
+                if (alarmOwnsTheReminder) {
+                    // One alarm per reminder of the event, always armed for the
+                    // next occurrence, at the leads the event itself asks for.
+                    AgendaAlarms.schedule(this, curEvent)
                     continue
                 }
 
@@ -435,6 +449,8 @@ fun Context.notifyRunningEvents() {
     eventsHelper.getRunningEventsOrTasks()
         .filter { !it.isAttendeeInviteDeclined() }
         .filter { it.getReminders().any { reminder -> reminder.type == REMINDER_NOTIFICATION } }
+        // Events owned by the clock-style alarm already rang through it.
+        .filterNot { AgendaAlarms.covers(this, it) }
         .forEach {
             notifyEvent(it)
         }

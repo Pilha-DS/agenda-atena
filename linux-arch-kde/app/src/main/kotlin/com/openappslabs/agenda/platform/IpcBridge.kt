@@ -37,6 +37,9 @@ import java.nio.file.StandardOpenOption
  *    right below it.
  *  - `toasts/` : one `.req` file per toast, written by `agenda-toast` (and by
  *    the `notify-send` shim), drained into [AgendaToasts].
+ *  - `notify/` and `notify-out/` : the interactive pair used by the session
+ *    notification server (`atena-notifyd`): a notification to draw and the
+ *    answer (button or dismissal) back to it, see [NotificationSpool].
  *  - `agenda.lock` : single-instance lock, so launching again toggles instead
  *    of opening a second window.
  *
@@ -57,6 +60,12 @@ object IpcBridge {
 
     /** Where `agenda-toast` and the `notify-send` shim drop their requests. */
     val toastDir: Path = runtimeDir.resolve("toasts")
+
+    /** Notifications from `atena-notifyd` waiting to be drawn. */
+    val notifyDir: Path = runtimeDir.resolve("notify")
+
+    /** What the user did with those notifications, read by the server. */
+    val notifyOutDir: Path = runtimeDir.resolve("notify-out")
 
     private val anchorFile: Path = runtimeDir.resolve("agenda.anchor")
     private val toggleAckFile: Path = runtimeDir.resolve("agenda.toggle.ack")

@@ -334,10 +334,13 @@ PlasmoidItem {
             id: card
             anchors.fill: parent
             radius: Math.round(Kirigami.Units.smallSpacing / 2)
-            // A hair darker than the panel, like the reference card.
-            color: Qt.darker(Kirigami.Theme.backgroundColor, 1.05)
-            border.width: 1
-            border.color: compact.containsMouse ? Kirigami.Theme.highlightColor : "transparent"
+            // No solid fill: the panel is translucent, so a painted background
+            // would always show as a darker rectangle over the bar. The card
+            // inherits the panel and only tints on hover, like other widgets.
+            color: compact.containsMouse
+                ? Qt.alpha(Kirigami.Theme.highlightColor, 0.22)
+                : "transparent"
+            border.width: 0
 
             implicitWidth: content.implicitWidth + Kirigami.Units.smallSpacing
             implicitHeight: content.implicitHeight + Math.round(Kirigami.Units.smallSpacing / 2)

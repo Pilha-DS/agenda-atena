@@ -55,6 +55,11 @@ class EventRepository(
 
     fun find(uuid: String): Event? = database.read { connection -> findByUuid(connection, uuid) }
 
+    /** Every local event, for the full snapshot the universal streams carry. */
+    fun all(): List<Event> = database.read { connection ->
+        connection.queryList("$SELECT_EVENT ORDER BY start_time", map = ::readEvent)
+    }
+
     /** Creates or updates, bumps `updatedTime` and marks the row for the next push. */
     fun save(draft: EventDraft): Event {
         val existing = draft.uuid?.let(::find)
@@ -107,8 +112,8 @@ class EventRepository(
         database.write { connection ->
             connection.execute("DELETE FROM events WHERE uuid = ?", event.uuid)
             connection.execute(
-                "INSERT INTO tombstones(uuid, deleted_at) VALUES(?,?) " +
-                    "ON CONFLICT(uuid) DO UPDATE SET deleted_at = excluded.deleted_at",
+                "INSERT INTO tombstones(uuid, deleted_at, published) VALUES(?,?,0) " +
+                    "ON CONFLICT(uuid) DO UPDATE SET deleted_at = excluded.deleted_at, published = 0",
                 event.uuid, deletedAt
             )
         }
@@ -118,7 +123,23 @@ class EventRepository(
         connection.queryList("$SELECT_EVENT WHERE needs_sync = 1 ORDER BY updated_time", map = ::readEvent)
     }
 
+    /** Deletions not yet carried by a published snapshot; the reason to publish. */
     fun pendingDeletions(): List<Deletion> = database.read { connection ->
+        connection.queryList(
+            "SELECT uuid, deleted_at FROM tombstones WHERE published = 0 ORDER BY deleted_at"
+        ) {
+            Deletion(uuid = it.getString(1), deletedAt = it.getLong(2))
+        }
+    }
+
+    /**
+     * Every tombstone this device knows, for the published snapshot.
+     *
+     * Not only the pending ones: a deletion has to keep travelling forever,
+     * otherwise a device that was offline when it happened never learns it and
+     * re-sends the event, bringing it back on every device.
+     */
+    fun deletions(): List<Deletion> = database.read { connection ->
         connection.queryList("SELECT uuid, deleted_at FROM tombstones ORDER BY deleted_at") {
             Deletion(uuid = it.getString(1), deletedAt = it.getLong(2))
         }
@@ -135,12 +156,28 @@ class EventRepository(
         }
     }
 
-    fun clearDeletions(uuids: List<String>) {
+    /** Marks the deletions a published snapshot already carried; they stay. */
+    fun markDeletionsPublished(uuids: List<String>) {
         if (uuids.isEmpty()) return
         database.write { connection ->
             val placeholders = uuids.joinToString(",") { "?" }
             connection.execute(
-                "DELETE FROM tombstones WHERE uuid IN ($placeholders)",
+                "UPDATE tombstones SET published = 1 WHERE uuid IN ($placeholders)",
+                *uuids.toTypedArray()
+            )
+        }
+    }
+
+    /**
+     * Local rows the winning snapshot did not carry (or carried older) have to
+     * go out on the next round. Bookkeeping only: no clock is created.
+     */
+    fun markDirty(uuids: List<String>) {
+        if (uuids.isEmpty()) return
+        database.write { connection ->
+            val placeholders = uuids.joinToString(",") { "?" }
+            connection.execute(
+                "UPDATE events SET needs_sync = 1 WHERE uuid IN ($placeholders)",
                 *uuids.toTypedArray()
             )
         }
@@ -178,12 +215,20 @@ class EventRepository(
                 }
             }
 
-            for (deletion in deletions) {
-                val local = findByUuid(connection, deletion.uuid) ?: continue
-                if (SyncMerge.deletionRemoves(local, deletion.deletedAt)) {
-                    connection.execute("DELETE FROM events WHERE uuid = ?", deletion.uuid)
-                }
+        for (deletion in deletions) {
+            // Recorded even when the event is not here: the tombstone is what
+            // keeps the deletion travelling in the snapshots this device sends,
+            // so a third device that missed it cannot resurrect the event.
+            connection.execute(
+                "INSERT INTO tombstones(uuid, deleted_at, published) VALUES(?,?,1) " +
+                    "ON CONFLICT(uuid) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
+                deletion.uuid, deletion.deletedAt
+            )
+            val local = findByUuid(connection, deletion.uuid) ?: continue
+            if (SyncMerge.deletionRemoves(local, deletion.deletedAt)) {
+                connection.execute("DELETE FROM events WHERE uuid = ?", deletion.uuid)
             }
+        }
         }
     }
 

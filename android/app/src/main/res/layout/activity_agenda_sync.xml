@@ -46,6 +46,143 @@
                 android:text="@string/agenda_sync_description"
                 android:textSize="@dimen/normal_text_size" />
 
+            <org.fossify.commons.views.MyTextView
+                android:id="@+id/agenda_sync_auto_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/small_margin"
+                android:text="@string/agenda_sync_auto_title"
+                android:textStyle="bold"
+                android:textSize="@dimen/normal_text_size" />
+
+            <org.fossify.commons.views.MyTextView
+                android:id="@+id/agenda_sync_auto_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/medium_margin"
+                android:text="@string/agenda_sync_never_synced"
+                android:textSize="@dimen/normal_text_size" />
+
+            <org.fossify.commons.views.MyTextView
+                android:id="@+id/agenda_stream_section"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/activity_margin"
+                android:layout_marginBottom="@dimen/small_margin"
+                android:text="@string/agenda_stream_section"
+                android:textStyle="bold"
+                android:textSize="@dimen/normal_text_size" />
+
+            <org.fossify.commons.views.MyTextView
+                android:id="@+id/agenda_stream_description"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/medium_margin"
+                android:text="@string/agenda_stream_description"
+                android:textSize="@dimen/normal_text_size" />
+
+            <org.fossify.commons.views.MyMaterialSwitch
+                android:id="@+id/agenda_stream_embedded"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/small_margin"
+                android:text="@string/agenda_stream_embedded" />
+
+            <org.fossify.commons.views.MyMaterialSwitch
+                android:id="@+id/agenda_stream_service"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/small_margin"
+                android:text="@string/agenda_stream_service" />
+
+            <org.fossify.commons.views.MyMaterialSwitch
+                android:id="@+id/agenda_stream_hub"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/medium_margin"
+                android:text="@string/agenda_stream_hub" />
+
+            <org.fossify.commons.views.MyTextInputLayout
+                android:id="@+id/agenda_stream_embedded_token_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/activity_margin"
+                android:hint="@string/agenda_stream_embedded_token_hint">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/agenda_stream_embedded_token"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="text"
+                    android:singleLine="true"
+                    android:textCursorDrawable="@null"
+                    android:textSize="@dimen/bigger_text_size" />
+
+            </org.fossify.commons.views.MyTextInputLayout>
+
+            <org.fossify.commons.views.MyTextInputLayout
+                android:id="@+id/agenda_stream_hub_url_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/activity_margin"
+                android:hint="@string/agenda_stream_hub_url_hint">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/agenda_stream_hub_url"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textUri"
+                    android:singleLine="true"
+                    android:textCursorDrawable="@null"
+                    android:textSize="@dimen/bigger_text_size" />
+
+            </org.fossify.commons.views.MyTextInputLayout>
+
+            <org.fossify.commons.views.MyTextInputLayout
+                android:id="@+id/agenda_stream_hub_token_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/activity_margin"
+                android:hint="@string/agenda_stream_hub_token_hint">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/agenda_stream_hub_token"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:inputType="textPassword"
+                    android:singleLine="true"
+                    android:textCursorDrawable="@null"
+                    android:textSize="@dimen/bigger_text_size" />
+
+            </org.fossify.commons.views.MyTextInputLayout>
+
+            <org.fossify.commons.views.MyButton
+                android:id="@+id/agenda_stream_save"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/medium_margin"
+                android:text="@string/agenda_stream_save"
+                android:textAllCaps="false" />
+
+            <org.fossify.commons.views.MyTextView
+                android:id="@+id/agenda_sync_manual_toggle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/activity_margin"
+                android:background="?attr/selectableItemBackground"
+                android:paddingTop="@dimen/small_margin"
+                android:paddingBottom="@dimen/small_margin"
+                android:text="@string/agenda_sync_manual_advanced"
+                android:textAllCaps="false"
+                android:textSize="@dimen/normal_text_size" />
+
+            <LinearLayout
+                android:id="@+id/agenda_sync_manual_fields"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
             <org.fossify.commons.views.MyButton
                 android:id="@+id/agenda_sync_use_local"
                 android:layout_width="match_parent"
@@ -118,14 +255,6 @@
                 android:textAllCaps="false"
                 android:visibility="gone" />
 
-            <org.fossify.commons.views.MyButton
-                android:id="@+id/agenda_sync_save"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="@dimen/medium_margin"
-                android:text="@string/agenda_sync_save"
-                android:textAllCaps="false" />
-
             <org.fossify.commons.views.MyTextView
                 android:id="@+id/agenda_sync_hub_section"
                 android:layout_width="match_parent"
@@ -177,6 +306,16 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="@dimen/medium_margin"
                 android:text="@string/agenda_sync_hub_save"
+                android:textAllCaps="false" />
+
+            </LinearLayout>
+
+            <org.fossify.commons.views.MyButton
+                android:id="@+id/agenda_sync_save"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="@dimen/medium_margin"
+                android:text="@string/agenda_sync_save"
                 android:textAllCaps="false" />
 
             <org.fossify.commons.views.MyTextView

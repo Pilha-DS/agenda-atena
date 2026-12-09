@@ -46,6 +46,23 @@ O formulário pede o tempo e, opcionalmente, um nome. O tempo aceita o que a pes
 
 Os timers viajam pelo mesmo hub, mas em **stream separado**: `POST /api/v1/tools/agenda/timers/sync`, com cursor próprio (`agenda_timers_sync_seq` no servidor) e as mesmas regras — last-write-wins no `updatedTime`, tombstone para exclusão. O cursor de timers nunca é lido como cursor de eventos. No banco local são as tabelas `quick_timers` e `quick_timer_tombstones`.
 
+## Feriados
+
+Feriado **não é evento**: ele mora em lugar próprio, aparece diferente no calendário e não entra na sincronização com o hub.
+
+- **No calendário**, o dia com feriado ganha o mesmo círculo do dia selecionado, só que laranja (`#E8912D`) — a lista do dia e a prévia mostram o nome do feriado separado dos eventos.
+- **Criar à mão**: o botão **Adicionar feriado** (ao lado de **Novo evento**, no rodapé da agenda) pede nome e data. No Android ele fica na tela do dia; no desktop, no canto inferior esquerdo.
+- **Busca automática**: uma vez por mês, na primeira vez que o app abre no mês, ele baixa os feriados nacionais do ano em `https://brasilapi.com.br/api/feriados/v1/{ano}` e **substitui só os feriados baixados**. Os criados à mão ficam. A checagem é por mês (e não `dia == 1`), então quem estava com o app fechado no dia 1 recebe a atualização na próxima abertura; uma falha de rede é registrada e só é tentada de novo no dia seguinte.
+- **Desligada por padrão**, porque é uma chamada de rede a mais. Ligar é persistente:
+
+| Plataforma | Onde ligar | Onde fica gravado |
+| --- | --- | --- |
+| Android | **Feriados** (menu da agenda) → *Buscar feriados do Brasil automaticamente* | preferências do app |
+| desktop | **Ajustes → Feriados** | `~/.config/agenda/holidays.json` |
+
+- **Só Brasil** por enquanto: a BrasilAPI expõe um país por endpoint, então a região é fixa (`BR`) e serve de ponto de extensão para outras fontes.
+- **Armazenamento**: no desktop a tabela `holidays` do banco local (`~/.local/share/agenda/agenda.db`), com `source` `MANUAL` ou `BRASIL_API`; no Android são eventos do calendário *Feriados* com `importId` prefixado (`brasilapi-holiday:api:` e `brasilapi-holiday:manual:`). Os dois prefixos ficam de fora do `AgendaSyncEngine`.
+
 ## Notificações
 
 O app roda em segundo plano para avisar sobre o dia, nas duas plataformas. São dois avisos:

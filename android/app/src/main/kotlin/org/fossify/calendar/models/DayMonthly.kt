@@ -8,5 +8,7 @@ data class DayMonthly(
     val weekOfYear: Int,
     var dayEvents: ArrayList<Event>,
     var indexOnMonthView: Int,
-    var isWeekend: Boolean
+    var isWeekend: Boolean,
+    /** At least one event of the day belongs to the "Feriados" calendar. */
+    var isHoliday: Boolean = false
 )

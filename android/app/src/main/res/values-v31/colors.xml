@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fossify commons defines these in values-v31 pointing at the system
+         (wallpaper) accent, which wins over our values/colors.xml on Android
+         12+. Keep the rest of the Material You palette, but pin the accent to
+         the Atena amber so the app keeps its identity. -->
+    <color name="you_primary_color">@color/atena_amber</color>
+    <color name="you_primary_dark_color">@color/atena_amber_deep</color>
+</resources>

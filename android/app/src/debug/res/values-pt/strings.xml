@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Debug builds are installed side by side with release ones, so the launcher label must stay distinguishable in every language -->
+    <string name="app_launcher_name">Calendário (teste)</string>
+</resources>

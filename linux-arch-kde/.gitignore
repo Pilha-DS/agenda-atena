@@ -16,3 +16,8 @@ release/
 .idea
 *.jks
 /app/Agenda
+
+# runtime (logs e pids do daemon e do monitor)
+*.log
+*.pid
+notifyd/__pycache__/

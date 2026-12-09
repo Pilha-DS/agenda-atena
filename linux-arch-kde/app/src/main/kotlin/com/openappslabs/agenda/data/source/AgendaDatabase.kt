@@ -106,7 +106,8 @@ class AgendaDatabase(private val file: Path) {
             """
             CREATE TABLE IF NOT EXISTS tombstones (
                 uuid TEXT PRIMARY KEY,
-                deleted_at INTEGER NOT NULL
+                deleted_at INTEGER NOT NULL,
+                published INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
             """
@@ -138,12 +139,57 @@ class AgendaDatabase(private val file: Path) {
             """
             CREATE TABLE IF NOT EXISTS quick_timer_tombstones (
                 uuid TEXT PRIMARY KEY,
-                deleted_at INTEGER NOT NULL
+                deleted_at INTEGER NOT NULL,
+                published INTEGER NOT NULL DEFAULT 0
             )
-            """.trimIndent()
+            """.trimIndent(),
+            /**
+             * Holidays sit apart from events on purpose: no time, no uuid and
+             * no `needs_sync`, because they are never pushed to the hub. The
+             * monthly refresh only replaces the `brasilapi` rows.
+             */
+            """
+            CREATE TABLE IF NOT EXISTS holidays (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_time INTEGER NOT NULL
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS index_holidays_date ON holidays (date)"
         )
         connection.createStatement().use { statement ->
             statements.forEach(statement::execute)
+        }
+        // Additive upgrade for a database created before `published` existed:
+        // CREATE TABLE IF NOT EXISTS leaves an existing table untouched. The
+        // default is 0 so a tombstone from the old behaviour goes out once more.
+        addColumnIfMissing(connection, "tombstones", "published", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(connection, "quick_timer_tombstones", "published", "INTEGER NOT NULL DEFAULT 0")
+    }
+
+    private fun addColumnIfMissing(
+        connection: Connection,
+        table: String,
+        column: String,
+        definition: String
+    ) {
+        if (hasColumn(connection, table, column)) return
+        runCatching {
+            connection.execute("ALTER TABLE $table ADD COLUMN $column $definition")
+        }
+    }
+
+    private fun hasColumn(connection: Connection, table: String, column: String): Boolean {
+        val statements = connection.createStatement()
+        return statements.use { statement ->
+            statement.executeQuery("PRAGMA table_info($table)").use { result ->
+                while (result.next()) {
+                    if (result.getString("name") == column) return@use true
+                }
+                false
+            }
         }
     }
 }

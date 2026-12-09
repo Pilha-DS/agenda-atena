@@ -39,7 +39,7 @@ import java.util.concurrent.Executors
         QuickTimer::class,
         QuickTimerTombstone::class
     ],
-    version = 13
+    version = 14
 )
 @TypeConverters(Converters::class)
 abstract class EventsDatabase : RoomDatabase() {
@@ -86,6 +86,7 @@ abstract class EventsDatabase : RoomDatabase() {
                             .addMigrations(MIGRATION_10_11)
                             .addMigrations(MIGRATION_11_12)
                             .addMigrations(MIGRATION_12_13)
+                            .addMigrations(MIGRATION_13_14)
                             .build()
                         db!!.openHelper.setWriteAheadLoggingEnabled(true)
                     }
@@ -261,6 +262,30 @@ abstract class EventsDatabase : RoomDatabase() {
                             "`uuid` TEXT NOT NULL, " +
                             "`deleted_at` INTEGER NOT NULL, " +
                             "PRIMARY KEY(`uuid`))"
+                    )
+                }
+            }
+        }
+
+        /**
+         * Deletions become durable records instead of one-shot pushes.
+         *
+         * `published` says the deletion is already carried by a snapshot this
+         * device sent; the tombstone itself stays, so every later snapshot
+         * keeps telling the other devices what was deleted. Without this, a
+         * deletion was dropped after one round and the event came back.
+         */
+        @Suppress("MagicNumber")
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.apply {
+                    execSQL(
+                        "ALTER TABLE agenda_sync_tombstones " +
+                            "ADD COLUMN published INTEGER NOT NULL DEFAULT 0"
+                    )
+                    execSQL(
+                        "ALTER TABLE quick_timer_tombstones " +
+                            "ADD COLUMN published INTEGER NOT NULL DEFAULT 0"
                     )
                 }
             }

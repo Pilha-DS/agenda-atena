@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Atena Sync runs on the phone itself (loopback) and on other machines of the
+  local network, both reachable only over plain HTTP: a LAN box has no
+  certificate to install. HTTPS keeps working normally whenever the URL starts
+  with https://.
+
+  If the daemon is exposed to the internet, put it behind a reverse proxy with
+  TLS and prefer the https:// URL.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -62,11 +62,18 @@ interface QuickTimersDao {
     @Query("SELECT * FROM quick_timer_tombstones ORDER BY deleted_at")
     fun getTombstones(): List<QuickTimerTombstone>
 
+    /** Deletions not yet carried by a published snapshot; the reason to publish. */
+    @Query("SELECT * FROM quick_timer_tombstones WHERE published = 0")
+    fun getUnpublishedTombstones(): List<QuickTimerTombstone>
+
     @Query("SELECT * FROM quick_timer_tombstones WHERE uuid = :uuid")
     fun getTombstone(uuid: String): QuickTimerTombstone?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertTombstone(tombstone: QuickTimerTombstone)
+
+    @Query("UPDATE quick_timer_tombstones SET published = 1 WHERE uuid IN (:uuids)")
+    fun markTombstonesPublished(uuids: List<String>)
 
     @Query("DELETE FROM quick_timer_tombstones WHERE uuid IN (:uuids)")
     fun deleteTombstones(uuids: List<String>)

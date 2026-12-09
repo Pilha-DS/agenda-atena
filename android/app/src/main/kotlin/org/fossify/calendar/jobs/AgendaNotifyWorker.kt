@@ -13,6 +13,7 @@ import org.fossify.calendar.extensions.eventsHelper
 import org.fossify.calendar.helpers.AGENDA_NOTIFY_CHECK_WORK
 import org.fossify.calendar.helpers.AGENDA_NOTIFY_INTERVAL_MINUTES
 import org.fossify.calendar.helpers.AGENDA_NOTIFY_WORK
+import org.fossify.calendar.helpers.AgendaAlarms
 import org.fossify.calendar.helpers.AgendaNotification
 import org.fossify.calendar.helpers.AgendaNotifyPlan
 import org.fossify.calendar.helpers.AgendaSyncEngine
@@ -59,6 +60,9 @@ class AgendaNotifyWorker(
         }
 
         val events = todayEvents(dayStart, dayEnd)
+        // The exact alarm is what rings like a clock; the worker only arms it,
+        // so a preference changed in Settings re-targets today's events too.
+        armEventAlarms(config, events)
         if (digestDue) {
             if (events.isNotEmpty()) {
                 AgendaNotification.showDigest(context, events)
@@ -73,12 +77,24 @@ class AgendaNotifyWorker(
         return Result.success()
     }
 
-    private fun todayEvents(dayStart: Long, dayEnd: Long): List<Event> {
-        val loaded = ArrayList<Event>()
+    private fun todayEvents(dayStart: Long, dayEnd: Long): List<Event> {        val loaded = ArrayList<Event>()
         applicationContext.eventsHelper.getEventsSync(dayStart, dayEnd, applyTypeFilter = true) {
             loaded.addAll(it)
         }
         return loaded
+    }
+
+    /** Arms the clock-style alarm for every timed event still ahead today. */
+    private fun armEventAlarms(config: Config, events: List<Event>) {
+        if (!config.agendaNotifyEnabled || !config.agendaNotifyRemind) {
+            return
+        }
+        for (event in events) {
+            if (event.getIsAllDay() || event.isTask() || event.isTaskCompleted()) {
+                continue
+            }
+            AgendaAlarms.schedule(applicationContext, event)
+        }
     }
 
     private fun isDigestDue(config: Config, today: String, dayStart: Long): Boolean {

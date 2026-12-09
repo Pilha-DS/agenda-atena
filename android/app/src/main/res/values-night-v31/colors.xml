@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same as values-v31: the night variant also comes from the system
+         accent in Fossify commons, so pin it to the Atena amber here too. -->
+    <color name="you_primary_color">@color/atena_amber</color>
+    <color name="you_primary_dark_color">@color/atena_amber_deep</color>
+</resources>

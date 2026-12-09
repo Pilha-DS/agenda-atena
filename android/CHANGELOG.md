@@ -5,6 +5,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- "Dias da semana" na repetição do evento: escolher segunda, quarta, sexta (e os outros dias) em um passo só, sem precisar trocar a repetição para "Semanal" e achar a segunda linha
+
+### Changed
+- O build de debug ficou identificável à primeira vista: o ícone ganhou uma chave de fenda sobre o canto inferior direito (o calendário continua visível) e o rótulo em pt-BR passou a ser "Calendário (teste)", para não se confundir com o app de release instalado ao lado
+- The app starts on the month + day view: the grid on top and the selected day's events below
+- "Novo evento" is a filled pill floating over the bottom-left corner of the day list
+
+### Fixed
+- Excluir um evento que se repete agora remove a série inteira por padrão: o diálogo vinha com "só esta ocorrência" pré-selecionada, então confirmar sem ler apagava um único domingo e deixava todos os outros, obrigando a excluir um por um (as ocorrências futuras são geradas a partir de um único evento, não são registros separados)
+- The event alarm now actually rings on the phone and keeps ringing until it is answered: the ringing service no longer reads the database on the main thread (which used to crash it before any sound), a heads-up preview no longer stops it, and only the notification buttons, a touch in the app or the ten minute cap end it
+- The event alarm is now a single notification: the ordinary reminder no longer pops up on top of it with its own sound, and the snooze (using the time set in Settings) is a button of the alarm notification itself, which silences the ringing and arms it again
+- Each reminder on an event now rings on its own: "2 minutos antes" and "1 minuto antes" on the same event mean two alarms, the second one coming back after the first is answered (before, only the earliest reminder armed, so the extra one never rang); with no reminder at all the value in Settings is still the fallback
+- A deleted event stays deleted on every device: the deletion record is durable and keeps travelling in every sync snapshot, so the other side can no longer hand the event back (which also stops it from ringing or showing up on the desktop again)
 
 ## [1.12.2] - 2026-11-06
 ### Changed

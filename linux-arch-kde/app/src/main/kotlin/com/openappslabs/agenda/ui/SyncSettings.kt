@@ -48,8 +48,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.openappslabs.agenda.data.holiday.HolidayConfig
 import com.openappslabs.agenda.data.notify.NotifyConfig
 import com.openappslabs.agenda.data.sync.SyncConfig
+import com.openappslabs.agenda.platform.DndFlag
 import com.openappslabs.agenda.ui.i18n.Strings
 import java.time.Instant
 import java.time.ZoneId
@@ -65,28 +67,44 @@ import java.time.format.DateTimeFormatter
 fun SyncSettingsDialog(
     config: SyncConfig,
     notify: NotifyConfig,
+    holidays: HolidayConfig,
+    holidayStatus: String?,
     closeOnClickOutside: Boolean,
     onToggleCloseOnClickOutside: (Boolean) -> Unit,
     onClose: () -> Unit,
     onSave: (String, String, String) -> String?,
     onRefresh: (String, String, String, (String) -> Unit) -> String?,
     onSaveNotify: (Boolean, Boolean, String, Boolean, String) -> String?,
+    onSaveHolidays: (Boolean, String) -> Unit,
+    onFetchHolidays: () -> Unit,
     onDisconnect: () -> Unit,
     onTest: (String, String, (String) -> Unit) -> Unit,
     onUseLocalDaemon: ((String, String, String) -> Unit) -> Unit = {},
     onMigrateToLocal: (String, String, (String, String, String, String) -> Unit) -> Unit = { _, _, _ -> },
-    onSaveHub: (String, String, String, String, (String?) -> Unit) -> Unit = { _, _, _, _, _ -> }
+    onSaveHub: (String, String, String, String, (String?) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onSaveStreams: (Set<String>, String, String, String) -> String? = { _, _, _, _ -> null },
+    streamTransport: String? = null,
+    streamTransportReason: String? = null
 ) {
     var url by remember(config) { mutableStateOf(config.serverUrl) }
     var token by remember(config) { mutableStateOf(config.token) }
     var deviceName by remember(config) { mutableStateOf(config.deviceName) }
     var hubUrl by remember { mutableStateOf("") }
     var hubToken by remember { mutableStateOf("") }
+    var embeddedMode by remember(config) { mutableStateOf(config.streamModes.contains("EMBEDDED")) }
+    var serviceMode by remember(config) { mutableStateOf(config.streamModes.contains("SERVICE")) }
+    var hubMode by remember(config) { mutableStateOf(config.streamModes.contains("HUB")) }
+    var streamEmbeddedToken by remember(config) { mutableStateOf(config.embeddedToken) }
+    var streamHubUrl by remember(config) { mutableStateOf(config.hubStreamUrl) }
+    var streamHubToken by remember(config) { mutableStateOf(config.hubStreamToken) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
 
+    // The DND flag belongs to the session server, not to NotifyConfig: it
+    // silences every app, not only the agenda's own reminders.
+    var dnd by remember { mutableStateOf(DndFlag.isEnabled()) }
     var notifyEnabled by remember { mutableStateOf(notify.enabled) }
     var digestEnabled by remember { mutableStateOf(notify.digestEnabled) }
     var digestAt by remember { mutableStateOf(notify.digestAt) }
@@ -154,6 +172,18 @@ fun SyncSettingsDialog(
                     applyNotify()
                 }
 
+                // Applies to everything shown by the toast, including other
+                // apps; the server reads the flag on each notification.
+                CheckRow(Strings.notifyDnd, dnd) { checked ->
+                    dnd = checked
+                    DndFlag.set(checked)
+                }
+                Text(
+                    text = Strings.notifyDndHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 if (notifyEnabled) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -204,12 +234,81 @@ fun SyncSettingsDialog(
                     color = MaterialTheme.colorScheme.outline
                 )
 
+                Text(Strings.holidaySection, style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = Strings.holidayHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                CheckRow(Strings.holidayAuto, holidays.enabled) { checked ->
+                    onSaveHolidays(checked, holidays.region)
+                }
+                Text(
+                    text = Strings.holidayAutoHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(Strings.holidayRegion, style = MaterialTheme.typography.bodyMedium)
+                    Box(Modifier.weight(1f))
+                    // BrasilAPI only covers Brazil; the row exists so the
+                    // setting is visible before other countries are added.
+                    Text(
+                        text = Strings.holidayRegionBrazil,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onFetchHolidays) { Text(Strings.holidayFetchNow) }
+                    holidayStatus?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Text(
+                    text = holidayLastLine(holidays),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outline
+                )
+
                 Text(Strings.syncTitle, style = MaterialTheme.typography.labelMedium)
                 Text(
                     text = Strings.syncHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (streamTransport != null) {
+                    Text(
+                        text = Strings.streamLane + streamTransport,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else if (streamTransportReason != null) {
+                    Text(
+                        text = Strings.streamLaneBlocked + streamTransportReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 var showManual by remember { mutableStateOf(false) }
 
@@ -356,6 +455,72 @@ fun SyncSettingsDialog(
                     }
                 ) { Text(Strings.saveHub) }
 
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outline
+                )
+
+                Text(Strings.streamSection, style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = Strings.streamHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                CheckRow(Strings.streamEmbedded, embeddedMode) { embeddedMode = it }
+                CheckRow(Strings.streamService, serviceMode) { serviceMode = it }
+                CheckRow(Strings.streamHub, hubMode) { hubMode = it }
+
+                if (embeddedMode) {
+                    OutlinedTextField(
+                        value = streamEmbeddedToken,
+                        onValueChange = { streamEmbeddedToken = it },
+                        label = { Text(Strings.streamEmbeddedToken) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (hubMode) {
+                    OutlinedTextField(
+                        value = streamHubUrl,
+                        onValueChange = { streamHubUrl = it },
+                        label = { Text(Strings.streamHubUrl) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = streamHubToken,
+                        onValueChange = { streamHubToken = it },
+                        label = { Text(Strings.streamHubToken) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                TextButton(
+                    onClick = {
+                        error = null
+                        message = null
+                        val modes = buildSet {
+                            if (embeddedMode) add("EMBEDDED")
+                            if (serviceMode) add("SERVICE")
+                            if (hubMode) add("HUB")
+                        }
+                        val failure = onSaveStreams(
+                            modes,
+                            streamEmbeddedToken,
+                            streamHubUrl,
+                            streamHubToken
+                        )
+                        if (failure == null) {
+                            message = Strings.streamsSaved
+                        } else {
+                            error = failure
+                        }
+                    }
+                ) { Text(Strings.saveStreams) }
+
                 Text(
                     text = lastSyncLine(config),
                     style = MaterialTheme.typography.labelSmall,
@@ -423,4 +588,13 @@ private fun lastSyncLine(config: SyncConfig): String {
         .atZone(ZoneId.systemDefault())
         .format(formatter)
     return "Último sync: $time"
+}
+
+private fun holidayLastLine(config: HolidayConfig): String {
+    if (config.lastFetchAt <= 0L) return Strings.holidayNeverFetched
+    val formatter = DateTimeFormatter.ofPattern("dd/MM HH:mm")
+    val time = Instant.ofEpochMilli(config.lastFetchAt)
+        .atZone(ZoneId.systemDefault())
+        .format(formatter)
+    return Strings.holidayLastFetch.format(time)
 }

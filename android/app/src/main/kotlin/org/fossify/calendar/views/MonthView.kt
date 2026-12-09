@@ -37,6 +37,7 @@ class MonthView(context: Context, attrs: AttributeSet, defStyle: Int) : View(con
     private var eventTitlePaint: TextPaint
     private var gridPaint: Paint
     private var circleStrokePaint: Paint
+    private var holidayCirclePaint: Paint
     private var plusTextPaint: Paint
     private var eventDotPaint: Paint
     private var config = context.config
@@ -104,6 +105,13 @@ class MonthView(context: Context, attrs: AttributeSet, defStyle: Int) : View(con
             style = Paint.Style.STROKE
             strokeWidth = resources.getDimension(R.dimen.circle_stroke_width)
             color = primaryColor
+        }
+
+        // Holidays borrow the selected-day circle treatment, but in orange.
+        holidayCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = context.getColor(R.color.holiday_orange)
+            alpha = 70
         }
 
         val smallerTextSize = resources.getDimensionPixelSize(org.fossify.commons.R.dimen.smaller_text_size)
@@ -204,6 +212,14 @@ class MonthView(context: Context, attrs: AttributeSet, defStyle: Int) : View(con
 
                     val isDaySelected = selectedDayCoords.x != -1 && x == selectedDayCoords.x && y == selectedDayCoords.y
                     if (isDaySelected) {
+                        if (day.isHoliday) {
+                            canvas.drawCircle(
+                                xPosCenter,
+                                textY - dayTextRect.height() / 2,
+                                textPaint.textSize * 0.8f,
+                                holidayCirclePaint
+                            )
+                        }
                         canvas.drawCircle(
                             xPosCenter,
                             textY - dayTextRect.height() / 2,
@@ -219,6 +235,13 @@ class MonthView(context: Context, attrs: AttributeSet, defStyle: Int) : View(con
                             textY - dayTextRect.height() / 2,
                             textPaint.textSize * 0.8f,
                             getCirclePaint(day)
+                        )
+                    } else if (day.isHoliday && !isPrintVersion) {
+                        canvas.drawCircle(
+                            xPosCenter,
+                            textY - dayTextRect.height() / 2,
+                            textPaint.textSize * 0.8f,
+                            holidayCirclePaint
                         )
                     }
 

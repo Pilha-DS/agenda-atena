@@ -76,6 +76,22 @@ object Strings {
     const val hubUrl = "URL do hub"
     const val hubToken = "Token do hub"
     const val saveHub = "Salvar hub no daemon"
+    const val streamSection = "Métodos diretos (Protocolo Atena v1)"
+    const val streamHint = "Escolha qualquer combinação. Cada método sincroniza eventos e " +
+        "timers rápidos como snapshots completos; o banco do app continua sendo a fonte da verdade."
+    const val streamEmbedded = "Embutido (este computador, pares na rede local)"
+    const val streamService = "Serviço (daemon Atena Sync)"
+    const val streamHub = "Hub (direto, funciona entre redes)"
+    const val streamEmbeddedToken = "Segredo de pareamento (embutido)"
+    const val streamHubUrl = "URL do Hub (método direto)"
+    const val streamHubToken = "Token do Hub (método direto)"
+    const val saveStreams = "Salvar métodos"
+    const val streamsSaved = "Métodos diretos salvos."
+    const val streamNoMethods = "Ative pelo menos um método direto."
+    const val streamServiceMissing = "Configure a URL e o token do servidor para usar o método de serviço."
+    const val streamErrorHub = "Informe a URL do Hub."
+    const val streamLane = "Rota do stream: "
+    const val streamLaneBlocked = "Sem rota de stream: "
     const val localMissing = "Atena Sync não responde em 127.0.0.1:18765"
     const val hubSaved = "Hub salvo no Atena Sync"
     const val migrated = "Migrado para o Atena Sync"
@@ -107,6 +123,9 @@ object Strings {
     const val notifyDigestHint = "hh:mm"
     const val notifyRemind = "Avisar antes de cada evento"
     const val notifyLead = "Minutos antes"
+    const val notifyDnd = "Não perturbe"
+    const val notifyDndHint = "Nada aparece na tela; tudo continua no histórico " +
+        "(\"atena-notify history\")."
     const val errorNotifyTime = "Horário inválido. Use hh:mm."
     const val errorNotifyLead = "Informe os minutos antes do evento (1 a 1440)."
 
@@ -121,6 +140,7 @@ object Strings {
     const val timerDurationHint = "30 ou 1h30"
     const val timerStart = "Começar"
     const val timerFinished = "Tempo esgotado"
+    const val stopAlarm = "Parar alarme"
     const val timerEmpty = "Nenhum assunto em andamento"
     const val timerEmptyHint = "Crie um tempo curto: “ir ao mercado em 20 min”."
     const val timerClearFinished = "Limpar concluídos"
@@ -137,6 +157,34 @@ object Strings {
     fun eventCount(count: Int): String =
         if (count == 1) eventCountOne else eventCountMany.format(count)
 
+    /** "+ 3 eventos" — the tail of the day preview when not every event fits. */
+    fun moreEvents(count: Int): String = "+ " + eventCount(count)
+
     /** "Sincronizado: 2 enviados, 1 recebido" — the answer to the refresh button. */
     fun syncDone(pushed: Int, pulled: Int): String = "Sincronizado: $pushed enviados, $pulled recebidos"
+
+    // Feriados: tabela separada dos eventos, buscada na BrasilAPI uma vez por
+    // mês. Os criados à mão sobrevivem à busca.
+    const val addHoliday = "Adicionar feriado"
+    const val holiday = "Feriado"
+    const val holidaySection = "Feriados"
+    const val holidayHint = "Feriados do Brasil pela BrasilAPI. A busca substitui " +
+        "só os feriados baixados; os que você cria à mão ficam."
+    const val holidayAuto = "Buscar feriados automaticamente"
+    const val holidayAutoHint = "Uma vez por mês (no primeiro dia em que o Agenda " +
+        "abrir), os feriados baixados são atualizados."
+    const val holidayRegion = "Região"
+    const val holidayRegionBrazil = "Brasil"
+    const val holidayFetchNow = "Buscar agora"
+    const val holidayFetching = "Buscando…"
+    fun holidayFetched(count: Int): String = "$count feriados atualizados"
+    const val holidayFetchFailed = "Não foi possível buscar os feriados agora."
+    const val holidayLastFetch = "Última busca: %s"
+    const val holidayNeverFetched = "Nenhuma busca automática ainda"
+    const val holidayEditorTitle = "Novo feriado"
+    const val holidayName = "Nome do feriado"
+    const val holidayNameHint = "Independência do Brasil"
+    const val errorHolidayName = "Dê um nome ao feriado."
+    const val holidayManualTag = "Manual"
+    const val holidayManualHint = "Feriados criados à mão não são apagados pela busca automática."
 }

@@ -4,8 +4,21 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import androidx.room.withTransaction
+import com.openappslabs.atena.sdk.android.AtenaSyncWaker
+import com.openappslabs.atena.sdk.android.NsdPeerDiscovery
+import com.openappslabs.atena.sdk.client.AppStreamClient
+import com.openappslabs.atena.sdk.discovery.PeerRegistry
+import com.openappslabs.atena.sdk.engine.AtenaSyncEngine
+import com.openappslabs.atena.sdk.engine.SyncMethods
+import com.openappslabs.atena.sdk.engine.SyncMode
+import com.openappslabs.atena.sdk.peer.PeerServer
+import com.openappslabs.atena.sdk.store.FileBlobStore
+import com.openappslabs.atena.sdk.store.FileStreamStore
+import com.openappslabs.atena.sdk.transport.RemoteAppTransport
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import org.json.JSONArray
 import org.json.JSONObject
 import org.fossify.calendar.databases.EventsDatabase
@@ -21,6 +34,8 @@ import org.fossify.calendar.models.AgendaSyncEvent
 import org.fossify.calendar.models.AgendaSyncTombstone
 import org.fossify.calendar.models.Event
 import org.fossify.calendar.models.QuickTimer
+import org.fossify.calendar.models.QuickTimerTombstone
+import java.io.File
 import java.util.UUID
 
 data class AgendaSyncResult(
@@ -30,7 +45,11 @@ data class AgendaSyncResult(
     val pulled: Int = 0,
     val cursor: Long = 0L,
     val error: AgendaSyncErrorKind? = null,
-    val errorDetail: String? = null
+    val errorDetail: String? = null,
+    /** Lane chosen by the SDK selector in the last stream round. */
+    val streamTransport: String? = null,
+    /** Why no lane won (`not_eligible`, `backoff`, `no_lane`). */
+    val streamTransportReason: String? = null
 )
 
 /**
@@ -50,18 +69,80 @@ data class AgendaSyncResult(
 object AgendaSyncEngine {
     private const val TAG = "AgendaSync"
 
+    /** Atena Protocol v1: identity and contract of the app's two streams. */
+    private const val APP_ID = "com.openappslabs.agenda"
+    private const val EVENTS_ID = "events"
+    private const val EVENTS_CONTRACT = "com.openappslabs.agenda/events@1"
+    private const val TIMERS_ID = "timers"
+    private const val TIMERS_CONTRACT = "com.openappslabs.agenda/timers@1"
+
+    /** Agenda owns this port; Jotter uses 18767. */
+    private const val EMBEDDED_PORT = 18768
+
+    /** The timers stream may not exist on an older server; that is not a failure. */
+    private const val HTTP_NOT_FOUND = 404
+
+    /** How often a sync round re-checks the loopback daemon (token self-heal). */
+    private const val DAEMON_ADOPT_INTERVAL_MS = 60_000L
+
     /** One round at a time, so a periodic tick and a manual tap never overlap. */
     private val mutex = Mutex()
+
+    // --- Atena Protocol v1 (embedded / service / hub) ---------------------
+    //
+    // The three methods share one replica under the app's private directory.
+    // `publish` (inside the SDK) is the only place that creates a clock; the
+    // pull copies the winner's clock and is applied with the same LWW rule
+    // used by the legacy endpoints.
+    private var streamEngine: AtenaSyncEngine? = null
+    private var streamSignature: String = ""
+    private var streamServer: PeerServer? = null
+    private var streamDiscovery: NsdPeerDiscovery? = null
+    private var streamStore: FileStreamStore? = null
+    private var streamBlobs: FileBlobStore? = null
+    private var streamDeviceId: String = "local"
+
+    /**
+     * Last time the loopback daemon was adopted. A daemon that is not installed
+     * must not cost a connection attempt on every tick, and a running one only
+     * needs the token checked now and then.
+     */
+    @Volatile
+    private var lastDaemonAdoptAt = 0L
+
+    private fun adoptLocalDaemonIfDue(config: Config) {
+        val now = System.currentTimeMillis()
+        if (now - lastDaemonAdoptAt < DAEMON_ADOPT_INTERVAL_MS) return
+        lastDaemonAdoptAt = now
+        runCatching { AtenaSyncLocal.adoptLocalDaemon(config) }
+            .onFailure { Log.d(TAG, "no local Atena Sync daemon: ${it.message}") }
+    }
 
     @Suppress("TooGenericExceptionCaught")
     suspend fun sync(context: Context, client: AgendaSyncClient = AgendaSyncClient()): AgendaSyncResult {
         val appContext = context.applicationContext
         val config = appContext.config
-        if (!config.agendaSyncConfigured) {
+
+        // The daemon on this device is a foreground service that ColorOS
+        // freezes now and then; when it is down every round fails until the
+        // user opens the Atena Sync app. Ask it to start first: one cheap
+        // loopback probe when it is already up, the invisible wake Activity
+        // when it is not.
+        AtenaSyncWaker.ensureRunning(appContext, config.agendaSyncUrl.ifBlank { ATENA_SYNC_LOOPBACK })
+
+        // Automatic configuration: the app only talks to the daemon on this
+        // device, and adopting it here (throttled) also heals a token the daemon
+        // minted again — no user action, no manual URL.
+        adoptLocalDaemonIfDue(config)
+
+        if (!config.agendaSyncConfigured && !config.agendaStreamsActive) {
             return AgendaSyncResult(configured = false)
         }
 
         return mutex.withLock {
+            if (config.agendaStreamsActive) {
+                return@withLock runStreamRound(appContext, config)
+            }
             val database = EventsDatabase.getInstance(appContext)
             try {
                 val outgoing = database.withTransaction { collectOutgoing(database) }
@@ -115,40 +196,56 @@ object AgendaSyncEngine {
                 config.agendaSyncLastAt = System.currentTimeMillis()
 
                 // Quick timers are a stream of their own, with their own cursor.
+                // An older server (a hub that has not been updated yet) may not
+                // expose the timers route at all: a 404 there means "not
+                // supported", not a broken sync, so the events above still count
+                // and the timers are retried once the server learns the route.
                 val timerOutgoing = database.withTransaction { collectTimerOutgoing(database) }
-                val timerResponse = client.syncTimers(
-                    url = config.agendaSyncUrl,
-                    token = config.agendaSyncToken,
-                    request = AgendaTimerSyncRequest(
-                        cursor = config.agendaTimerCursor,
-                        deviceId = config.agendaSyncDeviceId,
-                        deviceName = config.agendaSyncDeviceName,
-                        timers = timerOutgoing.timers,
-                        deletions = timerOutgoing.deletions
+                val timerResponse = try {
+                    client.syncTimers(
+                        url = config.agendaSyncUrl,
+                        token = config.agendaSyncToken,
+                        request = AgendaTimerSyncRequest(
+                            cursor = config.agendaTimerCursor,
+                            deviceId = config.agendaSyncDeviceId,
+                            deviceName = config.agendaSyncDeviceName,
+                            timers = timerOutgoing.timers,
+                            deletions = timerOutgoing.deletions
+                        )
                     )
-                )
-                val timerApplied = database.withTransaction {
-                    applyTimerResponse(database, timerResponse, timerOutgoing)
+                } catch (error: AgendaSyncException) {
+                    if (error.statusCode == HTTP_NOT_FOUND) {
+                        Log.i(TAG, "timers not supported by this server; events synced")
+                        null
+                    } else {
+                        throw error
+                    }
                 }
-                timerApplied.ringable.forEach { QuickTimerAlarms.schedule(appContext, it) }
-                timerApplied.deleted.forEach { QuickTimerAlarms.cancel(appContext, it) }
-                config.agendaTimerCursor = timerResponse.cursor
+                var pulledTimers = 0
+                if (timerResponse != null) {
+                    val timerApplied = database.withTransaction {
+                        applyTimerResponse(database, timerResponse, timerOutgoing)
+                    }
+                    timerApplied.ringable.forEach { QuickTimerAlarms.schedule(appContext, it) }
+                    timerApplied.deleted.forEach { QuickTimerAlarms.cancel(appContext, it) }
+                    config.agendaTimerCursor = timerResponse.cursor
+                    pulledTimers = timerResponse.timers.size + timerResponse.deletions.size
+                }
 
                 Log.i(
                     TAG,
                     "sync ok: pushed ${outgoing.events.size}/${outgoing.deletions.size} " +
                         "pulled ${response.events.size}/${response.deletions.size} " +
                         "timers ${timerOutgoing.timers.size}/${timerOutgoing.deletions.size} " +
-                        "-> ${timerResponse.timers.size}/${timerResponse.deletions.size} " +
-                        "cursor=${response.cursor} timerCursor=${timerResponse.cursor}"
+                        "-> ${timerResponse?.timers?.size ?: 0}/${timerResponse?.deletions?.size ?: 0} " +
+                        "cursor=${response.cursor} timerCursor=${timerResponse?.cursor ?: config.agendaTimerCursor}"
                 )
                 AgendaSyncResult(
                     configured = true,
                     ok = true,
                     pushed = outgoing.events.size + outgoing.deletions.size +
                         timerOutgoing.timers.size + timerOutgoing.deletions.size,
-                    pulled = response.events.size + response.deletions.size +
-                        timerResponse.timers.size + timerResponse.deletions.size,
+                    pulled = response.events.size + response.deletions.size + pulledTimers,
                     cursor = response.cursor
                 )
             } catch (error: AgendaSyncException) {
@@ -222,14 +319,18 @@ object AgendaSyncEngine {
             val previous = pending[link.uuid]?.deletedAt ?: 0L
             val tombstone = AgendaSyncTombstone(
                 uuid = link.uuid,
-                deletedAt = maxOf(System.currentTimeMillis(), previous + 1)
+                deletedAt = maxOf(System.currentTimeMillis(), previous + 1),
+                published = false
             )
             pending[link.uuid] = tombstone
             syncDao.insertTombstone(tombstone)
         }
 
+        // Every tombstone travels, not only the new ones: that is what stops a
+        // device that missed the deletion from resurrecting the event.
         val deletions = pending.values.map { AgendaSyncDeletionDto(it.uuid, it.deletedAt) }
-        return Outgoing(events, deletions, pushedVersions)
+        val unpublished = pending.values.count { !it.published }
+        return Outgoing(events, deletions, pushedVersions, unpublished)
     }
 
     /**
@@ -241,7 +342,9 @@ object AgendaSyncEngine {
         context: Context,
         database: EventsDatabase,
         response: AgendaSyncResponse,
-        outgoing: Outgoing
+        outgoing: Outgoing,
+        carriedDeletions: Set<String>? = null,
+        confirmMissing: Boolean = true
     ): Applied {
         val syncDao = database.AgendaSyncDao()
         val eventsDao = database.EventsDao()
@@ -255,7 +358,7 @@ object AgendaSyncEngine {
                 deleted = true
             }
         }
-        acknowledgePushed(syncDao, outgoing, pulled.serverVersions)
+        acknowledgePushed(syncDao, outgoing, pulled.serverVersions, carriedDeletions, confirmMissing)
 
         return Applied(
             touched = pulled.updatedEvents.isNotEmpty() || deleted,
@@ -297,6 +400,15 @@ object AgendaSyncEngine {
         val local = link?.let { eventsDao.getEventOrTaskWithId(it.eventId) }
 
         if (local == null) {
+            // A deletion still waiting to go out is newer than the snapshot we
+            // just pulled: the event stays deleted instead of coming back on
+            // every round (the snapshot we publish keeps the tombstone).
+            val tombstone = syncDao.getTombstones().firstOrNull { it.uuid == dto.uuid }
+            if (tombstone != null) {
+                if (tombstone.deletedAt >= dto.updatedTime) return null
+                syncDao.deleteTombstone(dto.uuid)
+            }
+
             if (link == null) {
                 return insertPulledEvent(context, eventsDao, syncDao, dto)
             }
@@ -354,7 +466,18 @@ object AgendaSyncEngine {
         syncDao: AgendaSyncDao,
         deletion: AgendaSyncDeletionDto
     ): Boolean {
-        val link = syncDao.getByUuid(deletion.uuid) ?: return false
+        // The tombstone is recorded even when this device never had the event:
+        // it is what keeps the deletion travelling in the snapshots this device
+        // publishes later.
+        syncDao.insertTombstone(
+            AgendaSyncTombstone(deletion.uuid, deletion.deletedAt, published = true)
+        )
+
+        val link = syncDao.getByUuid(deletion.uuid)
+        if (link == null) {
+            return false
+        }
+
         val local = eventsDao.getEventOrTaskWithId(link.eventId)
         if (local == null) {
             syncDao.deleteLinkByUuid(deletion.uuid)
@@ -382,11 +505,16 @@ object AgendaSyncEngine {
     private fun acknowledgePushed(
         syncDao: AgendaSyncDao,
         outgoing: Outgoing,
-        serverVersions: Map<String, Long>
+        serverVersions: Map<String, Long>,
+        carriedDeletions: Set<String>? = null,
+        confirmMissing: Boolean = true
     ) {
         for ((uuid, localVersion) in outgoing.pushed) {
-            val serverVersion = serverVersions[uuid] ?: -1L
-            if (serverVersion <= localVersion) {
+            val serverVersion = serverVersions[uuid]
+            if (serverVersion == null && !confirmMissing) {
+                continue
+            }
+            if ((serverVersion ?: -1L) <= localVersion) {
                 val link = syncDao.getByUuid(uuid)
                 if (link != null && link.syncedTime < localVersion) {
                     syncDao.insertLink(link.copy(syncedTime = localVersion))
@@ -394,8 +522,16 @@ object AgendaSyncEngine {
             }
         }
 
-        for (deletion in outgoing.deletions) {
-            syncDao.deleteTombstone(deletion.uuid)
+        val cleared = if (carriedDeletions == null) {
+            outgoing.deletions.map { it.uuid }
+        } else {
+            outgoing.deletions.map { it.uuid }.filter { it in carriedDeletions }
+        }
+        if (cleared.isNotEmpty()) {
+            // Marked, never dropped: the deletion has to keep travelling in the
+            // published snapshots so a device that missed it cannot bring the
+            // event back.
+            syncDao.markTombstonesPublished(cleared)
         }
     }
 
@@ -418,7 +554,8 @@ object AgendaSyncEngine {
                 )
             },
             deletions = tombstones.map { AgendaTimerDeletionDto(it.uuid, it.deletedAt) },
-            pushed = pending.map { it.uuid to it.updatedTime }
+            pushed = pending.map { it.uuid to it.updatedTime },
+            unpublishedDeletions = tombstones.count { !it.published }
         )
     }
 
@@ -433,7 +570,9 @@ object AgendaSyncEngine {
     private fun applyTimerResponse(
         database: EventsDatabase,
         response: AgendaTimerSyncResponse,
-        outgoing: TimerOutgoing
+        outgoing: TimerOutgoing,
+        carriedDeletions: Set<String>? = null,
+        confirmMissing: Boolean = true
     ): TimerApplied {
         val dao = database.QuickTimersDao()
         val serverVersions = HashMap<String, Long>()
@@ -454,7 +593,7 @@ object AgendaSyncEngine {
             }
         }
 
-        acknowledgeTimerPushes(outgoing, serverVersions, dao)
+        acknowledgeTimerPushes(outgoing, serverVersions, dao, carriedDeletions, confirmMissing)
         return TimerApplied(ringable = ringable, deleted = deleted)
     }
 
@@ -527,6 +666,11 @@ object AgendaSyncEngine {
         dao: QuickTimersDao,
         deletion: AgendaTimerDeletionDto
     ): Boolean {
+        // Recorded even without a local row, so the deletion keeps travelling.
+        dao.insertTombstone(
+            QuickTimerTombstone(deletion.uuid, deletion.deletedAt, published = true)
+        )
+
         val local = dao.getByUuid(deletion.uuid) ?: return false
         // An edit made after the deletion is newer, so it comes back on the
         // next push.
@@ -540,16 +684,31 @@ object AgendaSyncEngine {
     private fun acknowledgeTimerPushes(
         outgoing: TimerOutgoing,
         serverVersions: Map<String, Long>,
-        dao: QuickTimersDao
+        dao: QuickTimersDao,
+        carriedDeletions: Set<String>? = null,
+        confirmMissing: Boolean = true
     ) {
         val confirmed = outgoing.pushed.mapNotNull { (uuid, localVersion) ->
-            if ((serverVersions[uuid] ?: -1L) <= localVersion) uuid else null
+            val serverVersion = serverVersions[uuid]
+            if (serverVersion == null && !confirmMissing) {
+                null
+            } else if ((serverVersion ?: -1L) <= localVersion) {
+                uuid
+            } else {
+                null
+            }
         }
         if (confirmed.isNotEmpty()) {
             dao.markSynced(confirmed)
         }
-        if (outgoing.deletions.isNotEmpty()) {
-            dao.deleteTombstones(outgoing.deletions.map { it.uuid })
+        val cleared = if (carriedDeletions == null) {
+            outgoing.deletions.map { it.uuid }
+        } else {
+            outgoing.deletions.map { it.uuid }.filter { it in carriedDeletions }
+        }
+        if (cleared.isNotEmpty()) {
+            // Marked, never dropped, for the same reason as the events.
+            dao.markTombstonesPublished(cleared)
         }
     }
 
@@ -655,19 +814,373 @@ object AgendaSyncEngine {
         return delivered > 0
     }
 
+    // ---------------------------------------------------------------------
+    // Atena Protocol v1: one snapshot of events and one of timers
+    // ---------------------------------------------------------------------
+
+    /**
+     * One round over the universal streams. Embedded, service and hub all read
+     * and write the same local replica, so any combination converges to the
+     * same winner without creating new clocks here.
+     */
+    private suspend fun runStreamRound(appContext: Context, config: Config): AgendaSyncResult {
+        val database = EventsDatabase.getInstance(appContext)
+        return try {
+            val engine = obtainStreamEngine(appContext, config)
+                ?: return AgendaSyncResult(
+                    configured = true,
+                    error = AgendaSyncErrorKind.NETWORK,
+                    errorDetail = "no sync method has every required field"
+                )
+
+            val (eventsOutgoing, timersOutgoing) = database.withTransaction {
+                collectOutgoing(database) to collectTimerOutgoing(database)
+            }
+            val eventsDirty = eventsOutgoing.events.isNotEmpty() || eventsOutgoing.unpublishedDeletions > 0
+            val timersDirty = timersOutgoing.timers.isNotEmpty() || timersOutgoing.unpublishedDeletions > 0
+
+            // Converge first, apply second, publish last. Publishing before the
+            // pull sends this device's snapshot as the new winner and drops
+            // every event that only the other side had.
+            engine.syncNow()
+            // A failed method does not mean the replica is stale: another
+            // method may have converged it, and the daemon replicates the
+            // stream on its own. The round only failed when none got through.
+            val engineState = engine.state.value
+            val streamError = if (engineState.methods.values.any { it.ok }) null else engineState.lastError
+
+            val applied = database.withTransaction {
+                val winnerEvents = engine.snapshot(APP_ID, EVENTS_ID)
+                    ?.data?.let { parseEventsSnapshot(it.toString()) }
+                    ?: AgendaSyncResponse(serverTime = System.currentTimeMillis())
+                val winnerTimers = engine.snapshot(APP_ID, TIMERS_ID)
+                    ?.data?.let { parseTimersSnapshot(it.toString()) }
+                    ?: AgendaTimerSyncResponse(serverTime = System.currentTimeMillis())
+
+                // Only what the winning snapshot actually carries is confirmed;
+                // anything else stays dirty and goes out on the next round.
+                val events = applyResponse(
+                    appContext,
+                    database,
+                    winnerEvents,
+                    eventsOutgoing,
+                    winnerEvents.deletions.map { it.uuid }.toSet(),
+                    confirmMissing = false
+                )
+                val timers = applyTimerResponse(
+                    database,
+                    winnerTimers,
+                    timersOutgoing,
+                    winnerTimers.deletions.map { it.uuid }.toSet(),
+                    confirmMissing = false
+                )
+                events to timers
+            }
+            val (eventResult, timerResult) = applied
+
+            eventResult.updatedEvents.forEach { appContext.scheduleNextEventReminder(it, false) }
+            if (eventResult.touched) appContext.updateWidgets()
+            timerResult.ringable.forEach { QuickTimerAlarms.schedule(appContext, it) }
+            timerResult.deleted.forEach { QuickTimerAlarms.cancel(appContext, it) }
+
+            // The rows now carry both sides, so the snapshot published here is
+            // the union and cannot lose what the other device had.
+            val eventsNeedPublish = eventsDirty || engine.snapshot(APP_ID, EVENTS_ID) == null
+            val timersNeedPublish = timersDirty || engine.snapshot(APP_ID, TIMERS_ID) == null
+            if (eventsNeedPublish) {
+                database.withTransaction {
+                    engine.publish(
+                        APP_ID,
+                        EVENTS_ID,
+                        EVENTS_CONTRACT,
+                        eventsSnapshot(database),
+                        syncNow = false
+                    )
+                }
+            }
+            if (timersNeedPublish) {
+                database.withTransaction {
+                    engine.publish(
+                        APP_ID,
+                        TIMERS_ID,
+                        TIMERS_CONTRACT,
+                        timersSnapshot(database),
+                        syncNow = false
+                    )
+                }
+            }
+            if (eventsNeedPublish || timersNeedPublish) {
+                engine.syncNow()
+            }
+
+            val plan = engine.lastTransportPlan
+            val lane = plan?.selected
+            val laneReason = plan?.takeIf { it.selected == null }?.let { choice ->
+                choice.candidates.firstOrNull()?.blockers?.firstOrNull() ?: "no_lane"
+            }
+
+            AgendaSyncResult(
+                configured = true,
+                ok = streamError == null,
+                pushed = eventsOutgoing.events.size + eventsOutgoing.deletions.size +
+                    timersOutgoing.timers.size + timersOutgoing.deletions.size,
+                pulled = eventResult.updatedEvents.size,
+                cursor = engine.state.value.lastSyncAt,
+                error = if (streamError != null) AgendaSyncErrorKind.NETWORK else null,
+                errorDetail = streamError,
+                streamTransport = lane,
+                streamTransportReason = laneReason
+            ).also { config.agendaSyncLastAt = System.currentTimeMillis() }
+        } catch (error: Exception) {
+            Log.w(TAG, "stream round failed", error)
+            AgendaSyncResult(
+                configured = true,
+                error = AgendaSyncErrorKind.NETWORK,
+                errorDetail = error.message
+            )
+        }
+    }
+
+    private fun eventsSnapshot(database: EventsDatabase): JsonElement {
+        val syncDao = database.AgendaSyncDao()
+        val links = syncDao.getAll().associateBy { it.eventId }
+        val events = database.EventsDao().getAllEvents()
+            .filter { it.id != null && it.isSyncable() }
+            .mapNotNull { event -> links[event.id]?.let { AgendaEventMapper.toDto(event, it.uuid) } }
+        val deletions = syncDao.getTombstones()
+        return Json.parseToJsonElement(
+            JSONObject()
+                .put("events", JSONArray().apply { events.forEach { put(it.toJson()) } })
+                .put("deletions", JSONArray().apply {
+                    deletions.forEach {
+                        put(JSONObject().put("uuid", it.uuid).put("deletedAt", it.deletedAt))
+                    }
+                })
+                .toString()
+        )
+    }
+
+    private fun timersSnapshot(database: EventsDatabase): JsonElement {
+        val dao = database.QuickTimersDao()
+        val timers = dao.getAll().map {
+            AgendaTimerDto(
+                uuid = it.uuid,
+                title = it.title,
+                endTime = it.endTime,
+                createdTime = it.createdTime,
+                updatedTime = it.updatedTime
+            )
+        }
+        val deletions = dao.getTombstones()
+        return Json.parseToJsonElement(
+            JSONObject()
+                .put("timers", JSONArray().apply { timers.forEach { put(it.toJson()) } })
+                .put("deletions", JSONArray().apply {
+                    deletions.forEach {
+                        put(JSONObject().put("uuid", it.uuid).put("deletedAt", it.deletedAt))
+                    }
+                })
+                .toString()
+        )
+    }
+
+    private fun parseEventsSnapshot(raw: String): AgendaSyncResponse {
+        val json = JSONObject(raw)
+        val events = ArrayList<AgendaSyncEventDto>()
+        json.optJSONArray("events")?.let { array ->
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let { events.add(it.toEventDto()) }
+            }
+        }
+        val deletions = ArrayList<AgendaSyncDeletionDto>()
+        json.optJSONArray("deletions")?.let { array ->
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let {
+                    deletions.add(
+                        AgendaSyncDeletionDto(
+                            uuid = it.optString("uuid"),
+                            deletedAt = it.optLong("deletedAt")
+                        )
+                    )
+                }
+            }
+        }
+        return AgendaSyncResponse(
+            serverTime = System.currentTimeMillis(),
+            events = events,
+            deletions = deletions
+        )
+    }
+
+    private fun parseTimersSnapshot(raw: String): AgendaTimerSyncResponse {
+        val json = JSONObject(raw)
+        val timers = ArrayList<AgendaTimerDto>()
+        json.optJSONArray("timers")?.let { array ->
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let { timers.add(it.toTimerDto()) }
+            }
+        }
+        val deletions = ArrayList<AgendaTimerDeletionDto>()
+        json.optJSONArray("deletions")?.let { array ->
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let {
+                    deletions.add(
+                        AgendaTimerDeletionDto(
+                            uuid = it.optString("uuid"),
+                            deletedAt = it.optLong("deletedAt")
+                        )
+                    )
+                }
+            }
+        }
+        return AgendaTimerSyncResponse(
+            serverTime = System.currentTimeMillis(),
+            timers = timers,
+            deletions = deletions
+        )
+    }
+
+    /**
+     * Builds (or reuses) the engine for the configured combination. The
+     * signature covers every field that changes an endpoint, so editing the
+     * settings replaces the engine instead of keeping a stale one.
+     */
+    private fun obtainStreamEngine(appContext: Context, config: Config): AtenaSyncEngine? {
+        val modes = streamModes(config)
+        if (modes.isEmpty()) return null
+
+        streamDeviceId = config.agendaSyncDeviceId.ifBlank { "local" }
+        val signature = streamSignature(config, modes)
+        streamEngine?.let { if (signature == streamSignature) return it }
+        closeStreamEngine()
+
+        val root = File(File(appContext.filesDir, "atena"), "agenda").toPath()
+        val store = streamStore ?: FileStreamStore(root, deviceId = { streamDeviceId })
+            .also { streamStore = it }
+        val blobs = streamBlobs ?: FileBlobStore(root).also { streamBlobs = it }
+
+        val methods = buildMap {
+            if (SyncMode.EMBEDDED in modes) {
+                val token = config.agendaStreamEmbeddedToken
+                if (token.isNotBlank()) {
+                    val name = config.agendaSyncDeviceName.ifBlank { "Agenda" }
+                    val server = PeerServer(
+                        port = EMBEDDED_PORT,
+                        store = store,
+                        blobs = blobs,
+                        tokenValidator = { it == token },
+                        deviceId = streamDeviceId,
+                        deviceName = name
+                    )
+                    server.start()
+                    streamServer = server
+                    val registry = PeerRegistry()
+                    val discovery = NsdPeerDiscovery(
+                        context = appContext,
+                        deviceId = streamDeviceId,
+                        deviceName = name,
+                        port = server.actualPort,
+                        registry = registry
+                    )
+                    discovery.start()
+                    streamDiscovery = discovery
+                    val transport = RemoteAppTransport(
+                        id = "lan",
+                        client = AppStreamClient(),
+                        token = { token }
+                    )
+                    put(
+                        SyncMode.EMBEDDED,
+                        SyncMethods.embedded(registry, store, listOf(transport))
+                    )
+                }
+            }
+            if (SyncMode.SERVICE in modes &&
+                config.agendaSyncUrl.isNotBlank() &&
+                config.agendaSyncToken.isNotBlank()
+            ) {
+                put(
+                    SyncMode.SERVICE,
+                    SyncMethods.service(
+                        baseUrl = { config.agendaSyncUrl },
+                        token = { config.agendaSyncToken },
+                        store = store
+                    )
+                )
+            }
+            if (SyncMode.HUB in modes && config.agendaStreamHubUrl.isNotBlank()) {
+                put(
+                    SyncMode.HUB,
+                    SyncMethods.hub(
+                        baseUrl = { config.agendaStreamHubUrl },
+                        token = { config.agendaStreamHubToken },
+                        store = store
+                    )
+                )
+            }
+        }
+        if (methods.isEmpty()) return null
+
+        return AtenaSyncEngine(
+            local = store,
+            methods = methods,
+            deviceId = streamDeviceId
+        ).also {
+            streamEngine = it
+            streamSignature = signature
+        }
+    }
+
+    private fun streamModes(config: Config): Set<SyncMode> {
+        if (config.agendaStreamModes.isBlank()) return emptySet()
+        return config.agendaStreamModes.split(',')
+            .mapNotNull { name ->
+                runCatching { SyncMode.valueOf(name.trim().uppercase()) }.getOrNull()
+            }
+            .toSet()
+    }
+
+    private fun streamSignature(config: Config, modes: Set<SyncMode>): String = buildString {
+        append(modes.sortedBy { it.name }.joinToString(",") { it.name })
+        append('|').append(config.agendaSyncDeviceId)
+        append('|').append(config.agendaSyncDeviceName)
+        append('|').append(config.agendaSyncUrl)
+        append('|').append(config.agendaSyncToken)
+        append('|').append(config.agendaStreamEmbeddedToken)
+        append('|').append(config.agendaStreamHubUrl)
+        append('|').append(config.agendaStreamHubToken)
+    }
+
+    private fun closeStreamEngine() {
+        streamEngine?.close()
+        streamEngine = null
+        streamSignature = ""
+        streamDiscovery?.close()
+        streamDiscovery = null
+        streamServer?.close()
+        streamServer = null
+    }
+
     private fun Event.isSyncable(): Boolean = type == TYPE_EVENT &&
         parentId == 0L &&
         repeatInterval == 0 &&
         source == SOURCE_SIMPLE_CALENDAR &&
-        !importId.startsWith(MANAGED_HOLIDAY_PREFIX)
+        !importId.startsWith(MANAGED_HOLIDAY_PREFIX) &&
+        !importId.startsWith(BRASILAPI_HOLIDAY_API_PREFIX) &&
+        !importId.startsWith(BRASILAPI_HOLIDAY_MANUAL_PREFIX)
 
-    private fun AgendaSyncEventDto.isUsable(): Boolean =
-        uuid.isNotEmpty() && startTime > 0L && endTime > startTime
+    // A zero-length event is legal here (the editor allows end == start), so it
+    // must not be dropped: dropped events never get their version confirmed and
+    // would be republished on every round, forever.
+    private fun AgendaSyncEventDto.isUsable(): Boolean = uuid.isNotEmpty() && startTime > 0L &&
+        if (allDay) endTime > startTime else endTime >= startTime
 
     private data class Outgoing(
         val events: List<AgendaSyncEventDto>,
         val deletions: List<AgendaSyncDeletionDto>,
-        val pushed: List<Pair<String, Long>>
+        val pushed: List<Pair<String, Long>>,
+        /** New deletions since the last publish; the only reason to publish again. */
+        val unpublishedDeletions: Int = 0
     )
 
     private data class Pulled(
@@ -683,7 +1196,8 @@ object AgendaSyncEngine {
     private data class TimerOutgoing(
         val timers: List<AgendaTimerDto>,
         val deletions: List<AgendaTimerDeletionDto>,
-        val pushed: List<Pair<String, Long>>
+        val pushed: List<Pair<String, Long>>,
+        val unpublishedDeletions: Int = 0
     )
 
     private data class TimerApplied(

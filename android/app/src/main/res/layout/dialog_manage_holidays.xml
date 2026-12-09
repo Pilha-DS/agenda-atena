@@ -4,9 +4,69 @@
     android:layout_height="wrap_content">
 
     <LinearLayout
-        android:id="@+id/holiday_countries"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingVertical="@dimen/medium_margin" />
+        android:paddingVertical="@dimen/medium_margin">
+
+        <!-- Automatic BrasilAPI refresh: off by default, persisted here. -->
+        <CheckBox
+            android:id="@+id/holiday_auto_fetch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="@dimen/medium_margin"
+            android:paddingEnd="@dimen/medium_margin"
+            android:text="@string/holiday_auto_fetch" />
+
+        <TextView
+            android:id="@+id/holiday_auto_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:alpha="0.7"
+            android:paddingStart="@dimen/medium_margin"
+            android:paddingEnd="@dimen/medium_margin"
+            android:paddingBottom="@dimen/small_margin"
+            android:text="@string/holiday_auto_hint"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/holiday_region_value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="@dimen/medium_margin"
+            android:paddingEnd="@dimen/medium_margin"
+            android:paddingTop="@dimen/small_margin"
+            android:text="@string/holiday_region_value" />
+
+        <TextView
+            android:id="@+id/holiday_last_fetch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:alpha="0.7"
+            android:paddingStart="@dimen/medium_margin"
+            android:paddingEnd="@dimen/medium_margin"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/holiday_fetch_now"
+            style="?attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/small_margin"
+            android:text="@string/holiday_fetch_now" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="@dimen/small_margin"
+            android:layout_marginBottom="@dimen/small_margin"
+            android:background="?android:attr/listDivider" />
+
+        <LinearLayout
+            android:id="@+id/holiday_countries"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+    </LinearLayout>
 </ScrollView>

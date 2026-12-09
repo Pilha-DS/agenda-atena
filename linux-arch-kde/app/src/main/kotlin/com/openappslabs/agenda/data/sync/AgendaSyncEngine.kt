@@ -52,7 +52,11 @@ data class SyncUiState(
     val clockSkewMs: Long = 0L,
     val busPeerNames: List<String> = emptyList(),
     val usedBus: Boolean = false,
-    val busMessagingEnabled: Boolean = true
+    val busMessagingEnabled: Boolean = true,
+    /** Lane chosen by the SDK selector in the last stream round. */
+    val streamTransport: String? = null,
+    /** Why no lane won (`not_eligible`, `backoff`, `no_lane`). */
+    val streamTransportReason: String? = null
 ) {
     val hasClockSkew: Boolean get() = abs(clockSkewMs) > CLOCK_SKEW_WARNING_MS
 
@@ -82,7 +86,7 @@ class AgendaSyncEngine(
 
     private val _state = MutableStateFlow(
         SyncUiState(
-            configured = initialConfig.isConfigured,
+            configured = initialConfig.isConfigured || initialConfig.hasStreams,
             cursor = initialConfig.cursor,
             lastSyncAt = initialConfig.lastSyncAt
         )
@@ -92,6 +96,9 @@ class AgendaSyncEngine(
     private val mutex = Mutex()
     private val started = AtomicBoolean(false)
     private val busJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    /** Atena Protocol v1: embedded, service and hub over universal snapshots. */
+    private val streams = AgendaStreams(repository, timerRepository, scope)
 
     /** CONFLATED: a burst of saves becomes one push. */
     private val triggers = MutableSharedFlow<Unit>(
@@ -116,7 +123,7 @@ class AgendaSyncEngine(
             // it is running, and park a former hub URL as fallback automatically.
             runCatching { AtenaSyncLocal.adoptLocalDaemon(preferences) }
             val config = preferences.read()
-            if (config.isConfigured) runSync()
+            if (config.isConfigured || config.hasStreams) runSync()
             while (isActive) {
                 delay(PERIODIC_SYNC_MS)
                 runSync()
@@ -228,7 +235,7 @@ class AgendaSyncEngine(
             }
             if (deliveredRemote > 0) {
                 repository.markSynced(SyncMerge.confirmedPushes(pendingEventPairs, emptyMap()))
-                repository.clearDeletions(pendingDeletionIds)
+                repository.markDeletionsPublished(pendingDeletionIds)
             }
         }
 
@@ -259,7 +266,7 @@ class AgendaSyncEngine(
             if (timerDelivered > 0) {
                 deliveredRemote += timerDelivered
                 timerRepository.markSynced(SyncMerge.confirmedPushes(pendingTimerPairs, emptyMap()))
-                timerRepository.clearDeletions(pendingTimerDeletionIds)
+                timerRepository.markDeletionsPublished(pendingTimerDeletionIds)
             }
         }
 
@@ -280,7 +287,7 @@ class AgendaSyncEngine(
     private suspend fun syncUnderLock() {
         mutex.withLock {
             val config = preferences.read()
-            if (!config.isConfigured) {
+            if (!config.isConfigured && !config.hasStreams) {
                 _state.update { it.copy(configured = false, running = false) }
                 return
             }
@@ -289,11 +296,49 @@ class AgendaSyncEngine(
                 it.copy(configured = true, running = true, error = null, errorDetail = null)
             }
 
+            if (config.hasStreams) {
+                try {
+                    val round = streams.sync(config)
+                    val now = clock()
+                    // The widget/status reads lastSyncAt from the config, so a
+                    // successful stream round must persist it here too.
+                    if (round.error == null) {
+                        preferences.saveCursor(cursor = config.cursor, syncedAt = now)
+                    }
+                    _state.update {
+                        it.copy(
+                            running = false,
+                            configured = true,
+                            lastSyncAt = if (round.error == null) now else it.lastSyncAt,
+                            pushed = round.published,
+                            pulled = round.pulled,
+                            clockSkewMs = 0L,
+                            error = if (round.error != null) SyncErrorKind.NETWORK else null,
+                            errorDetail = round.error,
+                            busPeerNames = emptyList(),
+                            usedBus = false,
+                            busMessagingEnabled = config.busMessagingActive(),
+                            streamTransport = round.transport,
+                            streamTransportReason = round.transportReason
+                        )
+                    }
+                } finally {
+                    onChange()
+                }
+                return
+            }
+
             try {
                 val pendingEvents = repository.pendingEvents()
                 val pendingDeletions = repository.pendingDeletions()
                 val pendingTimers = timerRepository.pendingTimers()
                 val pendingTimerDeletions = timerRepository.pendingDeletions()
+
+                // Every tombstone travels, not only the new ones: a deletion
+                // has to keep reaching a device that was offline or that
+                // missed the round, or the event comes back.
+                val allDeletions = repository.deletions()
+                val allTimerDeletions = timerRepository.deletions()
 
                 val busRound = if (
                     config.busMessagingActive() && AtenaSyncLocal.isLocalDaemon(config.serverUrl)
@@ -302,13 +347,13 @@ class AgendaSyncEngine(
                         runBusSync(
                             config = config,
                             pendingEvents = pendingEvents.map { it.toSyncDto() },
-                            pendingDeletions = pendingDeletions.map {
+                            pendingDeletions = allDeletions.map {
                                 AgendaDeletionDto(uuid = it.uuid, deletedAt = it.deletedAt)
                             },
                             pendingEventPairs = pendingEvents.map { it.uuid to it.updatedTime },
                             pendingDeletionIds = pendingDeletions.map { it.uuid },
                             pendingTimers = pendingTimers.map { it.toSyncDto() },
-                            pendingTimerDeletions = pendingTimerDeletions.map {
+                            pendingTimerDeletions = allTimerDeletions.map {
                                 AgendaTimerDeletionDto(uuid = it.uuid, deletedAt = it.deletedAt)
                             },
                             pendingTimerPairs = pendingTimers.map { it.uuid to it.updatedTime },
@@ -351,7 +396,7 @@ class AgendaSyncEngine(
                     deviceId = config.deviceId,
                     deviceName = config.deviceName,
                     events = pendingEvents.map { it.toSyncDto() },
-                    deletions = pendingDeletions.map {
+                    deletions = allDeletions.map {
                         AgendaDeletionDto(uuid = it.uuid, deletedAt = it.deletedAt)
                     }
                 )
@@ -362,31 +407,44 @@ class AgendaSyncEngine(
                 val pushed = pendingEvents.map { it.uuid to it.updatedTime }
                 val serverVersions = response.events.associate { it.uuid to it.updatedTime }
                 repository.markSynced(SyncMerge.confirmedPushes(pushed, serverVersions))
-                repository.clearDeletions(pendingDeletions.map { it.uuid })
+                repository.markDeletionsPublished(pendingDeletions.map { it.uuid })
 
                 preferences.saveCursor(cursor = response.cursor, syncedAt = now)
 
                 // Quick timers are a separate stream: a failure here keeps the
-                // events cursor already saved and only retries the timers.
+                // events cursor already saved and only retries the timers. An
+                // older server (a hub that has not been updated yet, for
+                // instance) may not expose the timers route at all; a 404 is
+                // "not supported", not a broken sync, so the events still count.
                 val timerRequest = AgendaTimerSyncRequestDto(
                     cursor = config.timerCursor,
                     deviceId = config.deviceId,
                     deviceName = config.deviceName,
                     timers = pendingTimers.map { it.toSyncDto() },
-                    deletions = pendingTimerDeletions.map {
+                    deletions = allTimerDeletions.map {
                         AgendaTimerDeletionDto(uuid = it.uuid, deletedAt = it.deletedAt)
                     }
                 )
-                val timerResponse = client.syncTimers(config, timerRequest)
-                timerRepository.applyPulled(timerResponse.timers, timerResponse.deletions)
+                val timerResponse = try {
+                    client.syncTimers(config, timerRequest)
+                } catch (error: SyncException) {
+                    if (error.statusCode == 404) null else throw error
+                }
+                val pulledTimers = timerResponse?.let { it.timers.size + it.deletions.size } ?: 0
 
-                val pushedTimers = pendingTimers.map { it.uuid to it.updatedTime }
-                val serverTimerVersions = timerResponse.timers.associate { it.uuid to it.updatedTime }
-                timerRepository.markSynced(
-                    SyncMerge.confirmedPushes(pushedTimers, serverTimerVersions)
-                )
-                timerRepository.clearDeletions(pendingTimerDeletions.map { it.uuid })
-                preferences.saveTimerCursor(cursor = timerResponse.cursor, syncedAt = now)
+                if (timerResponse != null) {
+                    timerRepository.applyPulled(timerResponse.timers, timerResponse.deletions)
+
+                    val pushedTimers = pendingTimers.map { it.uuid to it.updatedTime }
+                    val serverTimerVersions = timerResponse.timers.associate {
+                        it.uuid to it.updatedTime
+                    }
+                    timerRepository.markSynced(
+                        SyncMerge.confirmedPushes(pushedTimers, serverTimerVersions)
+                    )
+                    timerRepository.markDeletionsPublished(pendingTimerDeletions.map { it.uuid })
+                    preferences.saveTimerCursor(cursor = timerResponse.cursor, syncedAt = now)
+                }
 
                 _state.update {
                     it.copy(
@@ -397,7 +455,7 @@ class AgendaSyncEngine(
                         pushed = pendingEvents.size + pendingDeletions.size +
                             pendingTimers.size + pendingTimerDeletions.size,
                         pulled = response.events.size + response.deletions.size +
-                            timerResponse.timers.size + timerResponse.deletions.size +
+                            pulledTimers +
                             (busRound?.drained ?: 0),
                         clockSkewMs = response.serverTime - now,
                         error = null,
@@ -429,6 +487,6 @@ class AgendaSyncEngine(
 
     private companion object {
         const val PUSH_DEBOUNCE_MS = 2_000L
-        const val PERIODIC_SYNC_MS = 5 * 60 * 1000L
+        const val PERIODIC_SYNC_MS = 10_000L
     }
 }

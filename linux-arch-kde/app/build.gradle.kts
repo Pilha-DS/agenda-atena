@@ -30,6 +30,10 @@ dependencies {
     implementation(libs.kotlinx.coroutines.swing)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.sqlite.jdbc)
+    // Atena Protocol v1 (embedded, service and hub) shipped from atena-sdk;
+    // locally with `cd atena-sdk && ./gradlew publishToMavenLocal`.
+    implementation("com.openappslabs.atena:atena-sdk-core:0.2.0")
+    implementation("com.openappslabs.atena:atena-sdk-jvm:0.2.0")
 
     testImplementation(kotlin("test"))
 }
@@ -54,12 +58,17 @@ compose.desktop {
 
             // JDBC needs java.sql, the hub client needs java.net.http, and
             // JDK crypto providers have to be present for TLS to a https hub.
+            // jdk.localedata carries the pt-BR data: jlink ships only the
+            // English names in java.base, so without it every month/weekday
+            // falls back to ROOT ("Thu, 26 de Nov") in the packaged app.
             modules(
+                "jdk.unsupported",
                 "java.sql",
                 "java.naming",
                 "java.management",
                 "java.net.http",
-                "jdk.crypto.ec"
+                "jdk.crypto.ec",
+                "jdk.localedata"
             )
 
             linux {

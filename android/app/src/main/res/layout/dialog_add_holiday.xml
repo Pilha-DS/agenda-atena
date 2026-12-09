@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Adicionar feriado": only a name and a day. Everything else (times,
+     reminders) does not apply to a holiday. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="@dimen/activity_margin"
+    android:paddingTop="@dimen/activity_margin"
+    android:paddingEnd="@dimen/activity_margin">
+
+    <org.fossify.commons.views.MyTextInputLayout
+        android:id="@+id/dialog_add_holiday_name_hint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/holiday_name">
+
+        <com.google.android.material.textfield.TextInputEditText
+            android:id="@+id/dialog_add_holiday_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:inputType="textCapSentences"
+            android:maxLines="1"
+            android:textCursorDrawable="@null" />
+
+    </org.fossify.commons.views.MyTextInputLayout>
+
+    <org.fossify.commons.views.MyTextView
+        android:id="@+id/dialog_add_holiday_date"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingVertical="@dimen/normal_margin"
+        android:textSize="@dimen/bigger_text_size"
+        tools:text="07/09/2026" />
+
+    <org.fossify.commons.views.MyTextView
+        android:id="@+id/dialog_add_holiday_hint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:alpha="0.7"
+        android:paddingTop="@dimen/small_margin"
+        android:text="@string/holiday_manual_hint"
+        android:textSize="12sp" />
+
+</LinearLayout>

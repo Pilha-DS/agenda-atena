@@ -72,8 +72,23 @@ class Config(context: Context) : BaseConfig(context) {
             .putLong(LAST_REMINDER_CHANNEL_ID, lastReminderChannel).apply()
 
     var storedView: Int
-        get() = prefs.getInt(VIEW, MONTHLY_VIEW)
+        get() = prefs.getInt(VIEW, MONTHLY_DAILY_VIEW)
         set(view) = prefs.edit().putInt(VIEW, view).apply()
+
+    /**
+     * The start screen is the month grid with the selected day's events right
+     * under it, like the desktop app. An install from before that preference
+     * sits on the plain month view, where the grid takes the whole screen and
+     * the day's events only appear after opening the day: move it once, then
+     * respect whatever the user picks in the view switcher.
+     */
+    fun useMonthlyDailyAsStartView() {
+        if (prefs.getBoolean(DEFAULT_VIEW_MIGRATED, false)) return
+        if (prefs.getInt(VIEW, MONTHLY_VIEW) == MONTHLY_VIEW) {
+            prefs.edit().putInt(VIEW, MONTHLY_DAILY_VIEW).apply()
+        }
+        prefs.edit().putBoolean(DEFAULT_VIEW_MIGRATED, true).apply()
+    }
 
     var lastEventReminderMinutes1: Int
         get() = prefs.getInt(LAST_EVENT_REMINDER_MINUTES, 10)
@@ -119,6 +134,22 @@ class Config(context: Context) : BaseConfig(context) {
 
     val holidayDataVersion: String
         get() = prefs.getString(HOLIDAY_DATA_VERSION, "")!!
+
+    /** Automatic BrasilAPI fetch, off by default (it needs the network). */
+    var brasilApiHolidaysAutoFetch: Boolean
+        get() = prefs.getBoolean(BRASILAPI_HOLIDAY_AUTO, false)
+        set(value) = prefs.edit().putBoolean(BRASILAPI_HOLIDAY_AUTO, value).apply()
+
+    val brasilApiHolidayRegion: String
+        get() = prefs.getString(BRASILAPI_HOLIDAY_REGION, BRASILAPI_HOLIDAY_REGION_BRAZIL)!!
+
+    var brasilApiHolidayLastFetchDay: String
+        get() = prefs.getString(BRASILAPI_HOLIDAY_LAST_FETCH_DAY, "")!!
+        set(value) = prefs.edit().putString(BRASILAPI_HOLIDAY_LAST_FETCH_DAY, value).apply()
+
+    var brasilApiHolidayLastAttemptDay: String
+        get() = prefs.getString(BRASILAPI_HOLIDAY_LAST_ATTEMPT_DAY, "")!!
+        set(value) = prefs.edit().putString(BRASILAPI_HOLIDAY_LAST_ATTEMPT_DAY, value).apply()
 
     val hasPendingHolidayUpdate: Boolean
         get() = prefs.contains(HOLIDAY_PATHS) && holidayDataVersion.isEmpty()
@@ -240,6 +271,31 @@ class Config(context: Context) : BaseConfig(context) {
 
     val agendaSyncConfigured: Boolean
         get() = agendaSyncUrl.isNotEmpty() && agendaSyncToken.isNotEmpty()
+
+    /**
+     * Atena Protocol v1 methods, comma-separated (`EMBEDDED,SERVICE,HUB`).
+     * Empty keeps the legacy document sync exactly as it was.
+     */
+    var agendaStreamModes: String
+        get() = prefs.getString(AGENDA_STREAM_MODES, "")!!
+        set(modes) = prefs.edit().putString(AGENDA_STREAM_MODES, modes).apply()
+
+    /** Pairing secret of this device's embedded server. */
+    var agendaStreamEmbeddedToken: String
+        get() = prefs.getString(AGENDA_STREAM_EMBEDDED_TOKEN, "")!!
+        set(token) = prefs.edit().putString(AGENDA_STREAM_EMBEDDED_TOKEN, token.trim()).apply()
+
+    /** The hub used directly by the app (HUB method), not the daemon's fallback. */
+    var agendaStreamHubUrl: String
+        get() = prefs.getString(AGENDA_STREAM_HUB_URL, "")!!
+        set(url) = prefs.edit().putString(AGENDA_STREAM_HUB_URL, url.trim()).apply()
+
+    var agendaStreamHubToken: String
+        get() = prefs.getString(AGENDA_STREAM_HUB_TOKEN, "")!!
+        set(token) = prefs.edit().putString(AGENDA_STREAM_HUB_TOKEN, token.trim()).apply()
+
+    val agendaStreamsActive: Boolean
+        get() = agendaStreamModes.isNotBlank()
 
     /** Forgets the server and the token; the device id survives a reconnect. */
     fun clearAgendaSync() {

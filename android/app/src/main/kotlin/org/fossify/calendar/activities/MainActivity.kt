@@ -11,6 +11,7 @@ import android.provider.ContactsContract.CommonDataKinds
 import android.provider.ContactsContract.Contacts
 import android.provider.ContactsContract.Data
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.core.graphics.drawable.toDrawable
 import androidx.fragment.app.FragmentManager
@@ -44,6 +45,7 @@ import org.fossify.calendar.fragments.WeekFragmentsHolder
 import org.fossify.calendar.fragments.YearFragmentsHolder
 import org.fossify.calendar.helpers.ANNIVERSARY_EVENT
 import org.fossify.calendar.helpers.AgendaSyncEngine
+import org.fossify.calendar.services.AgendaAlarmService
 import org.fossify.calendar.helpers.BIRTHDAY_EVENT
 import org.fossify.calendar.helpers.DAILY_VIEW
 import org.fossify.calendar.helpers.DAY_CODE
@@ -149,6 +151,7 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
     private var shouldGoToTodayBeVisible = false
     private var goToTodayButton: MenuItem? = null
     private var updatingHolidays = false
+    private var fetchingBrasilApiHolidays = false
 
     private var mStoredTextColor = 0
     private var mStoredBackgroundColor = 0
@@ -183,7 +186,11 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
 
         config.initializeHolidayManagementNotice(org.fossify.calendar.BuildConfig.VERSION_CODE)
         checkWhatsNewDialog()
-        binding.calendarFab.beVisibleIf(config.storedView != YEARLY_VIEW && config.storedView != WEEKLY_VIEW)
+        binding.calendarFab.beVisibleIf(
+            config.storedView != YEARLY_VIEW &&
+                config.storedView != WEEKLY_VIEW &&
+                config.storedView != MONTHLY_DAILY_VIEW
+        )
         binding.calendarFab.setOnClickListener {
             if (config.allowCreatingTasks) {
                 if (binding.fabExtendedOverlay.isVisible()) {
@@ -254,6 +261,21 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
         maybeRequestExactAlarmPermission()
     }
 
+    /**
+     * Touching the agenda is an answer to the alarm: stop the ringing.
+     *
+     * This used to run in [onResume], which some ROMs defeat: they pre-launch
+     * this activity to animate the heads-up notification, resuming it in the
+     * background and killing the alarm two seconds after it started. A real
+     * touch cannot be faked by a preview, so the ringing survives.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            stopService(Intent(this, AgendaAlarmService::class.java))
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onResume() {
         super.onResume()
         if (mStoredTextColor != getProperTextColor() || mStoredBackgroundColor != getProperBackgroundColor() || mStoredPrimaryColor != getProperPrimaryColor()
@@ -306,6 +328,8 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
         if (config.caldavSync) {
             updateCalDAVEvents()
         }
+
+        maybeFetchBrasilApiHolidays()
     }
 
     override fun onPause() {
@@ -756,7 +780,15 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
             val countries = HolidayHelper(this).load().countries
             runOnUiThread {
                 if (!isDestroyed && !isFinishing) {
-                    ManageHolidaysDialog(this, countries) { paths, reminders -> refreshHolidays(paths, reminders) }
+                    ManageHolidaysDialog(
+                    this,
+                    countries,
+                    callback = { paths, reminders -> refreshHolidays(paths, reminders) },
+                    onHolidaysChanged = {
+                        updateViewPager()
+                        setupQuickFilter()
+                    }
+                )
                 }
             }
         }
@@ -777,6 +809,28 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
                     )
                 }
                 if (result == ImportResult.IMPORT_OK) {
+                    updateViewPager()
+                    setupQuickFilter()
+                }
+            }
+        }
+    }
+
+    /**
+     * The monthly BrasilAPI refresh. It runs on the first open of a new month
+     * (the "1st" in practice, since the app is not a service), off the UI
+     * thread, and does nothing when the option is off or the month was already
+     * fetched.
+     */
+    private fun maybeFetchBrasilApiHolidays() {
+        if (fetchingBrasilApiHolidays || !config.brasilApiHolidaysAutoFetch) return
+        fetchingBrasilApiHolidays = true
+        ensureBackgroundThread {
+            val fetched = runCatching { HolidayHelper(this).fetchBrasilApiIfDue() }.getOrNull()
+            fetchingBrasilApiHolidays = false
+            if (fetched != null && fetched > 0) {
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
                     updateViewPager()
                     setupQuickFilter()
                 }
@@ -1128,7 +1182,11 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
     }
 
     private fun updateView(view: Int) {
-        binding.calendarFab.beVisibleIf(view != YEARLY_VIEW && view != WEEKLY_VIEW)
+        // The month + day view has its own pill in the list's bottom-left
+        // corner, so the round FAB would only duplicate it.
+        binding.calendarFab.beVisibleIf(
+            view != YEARLY_VIEW && view != WEEKLY_VIEW && view != MONTHLY_DAILY_VIEW
+        )
         val dateCode = getDateCodeToDisplay(view)
         config.storedView = view
         checkSwipeRefreshAvailability()
@@ -1236,7 +1294,7 @@ class MainActivity : SimpleActivity(), RefreshRecyclerViewListener {
         binding.calendarFab.setImageDrawable(newDrawable)
     }
 
-    private fun openNewEvent() {
+    fun openNewEvent() {
         hideKeyboard()
         val lastFragment = getCurrentFragment() ?: return
         val allowChangingDay =

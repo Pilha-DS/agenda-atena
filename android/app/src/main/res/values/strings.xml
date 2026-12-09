@@ -50,6 +50,7 @@
     <string name="no_repetition">No repetition</string>
     <string name="daily">Daily</string>
     <string name="weekly">Weekly</string>
+    <string name="repeat_weekdays">Days of the week</string>
     <string name="monthly">Monthly</string>
     <string name="yearly">Yearly</string>
     <string name="weeks_raw">weeks</string>
@@ -232,7 +233,12 @@
 
     <!-- Atena Hub sync -->
     <string name="agenda_sync">Atena Sync</string>
-    <string name="agenda_sync_description">Events sync through local Atena Sync automatically. No URL or token to type; the hub stays as internet fallback on the daemon.</string>
+    <string name="agenda_sync_description">Nothing to configure: the app uses the Atena Sync that runs on this device, and that daemon reaches the other ones (LAN or hub).</string>
+    <string name="agenda_sync_auto_title">Automatic</string>
+    <string name="agenda_sync_auto_active">Syncing through the Atena Sync on this device (%s).</string>
+    <string name="agenda_sync_auto_unavailable">Atena Sync is not answering on this device. Install or open the Atena Sync app to sync without typing anything.</string>
+    <string name="agenda_sync_manual_advanced">Configure manually</string>
+    <string name="agenda_sync_manual_hide">Hide manual configuration</string>
     <string name="agenda_sync_use_local">Use local Atena Sync</string>
     <string name="agenda_sync_migrate_local">Migrate hub URL to Atena Sync</string>
     <string name="agenda_sync_hub_fallback">Hub fallback (via Atena Sync)</string>
@@ -252,6 +258,8 @@
     <string name="agenda_sync_not_configured">Not connected. Events stay on this device.</string>
     <string name="agenda_sync_never_synced">Ready to sync.</string>
     <string name="agenda_sync_last_sync">Last sync: %s</string>
+    <string name="agenda_sync_stream_lane">Stream lane: %s</string>
+    <string name="agenda_sync_stream_blocked">No stream lane: %s</string>
     <string name="agenda_sync_running">Syncing…</string>
     <string name="agenda_sync_result">Sync finished: %1$d sent, %2$d received.</string>
     <string name="agenda_sync_error_unauthorized">The server rejected the token. Generate a new one in the hub.</string>
@@ -259,6 +267,18 @@
     <string name="agenda_sync_error_server">The server returned an error: %s</string>
     <string name="agenda_sync_error_invalid_response">The server response could not be read.</string>
     <string name="agenda_sync_disconnect_confirmation">Disconnect from the Atena Hub? The events already on this device are kept.</string>
+    <string name="agenda_stream_section">Direct methods (Atena Protocol v1)</string>
+    <string name="agenda_stream_description">Pick any combination. Every method syncs events and quick timers as full snapshots; the app database stays the source of truth.</string>
+    <string name="agenda_stream_embedded">Embedded (this device, peers on the LAN)</string>
+    <string name="agenda_stream_service">Service (Atena Sync daemon)</string>
+    <string name="agenda_stream_hub">Hub (direct, works across networks)</string>
+    <string name="agenda_stream_embedded_token_hint">Pairing secret (embedded)</string>
+    <string name="agenda_stream_hub_url_hint">Hub URL (direct method)</string>
+    <string name="agenda_stream_hub_token_hint">Hub token (direct method)</string>
+    <string name="agenda_stream_save">Save methods and sync now</string>
+    <string name="agenda_stream_no_methods">Enable at least one direct method</string>
+    <string name="agenda_stream_service_missing">Fill in the server URL and the token to use the service method</string>
+    <string name="agenda_stream_saved">Direct methods saved</string>
 
     <string name="agenda_notify_channel">Agenda notifications</string>
     <string name="agenda_notify_digest_title">Today\'s agenda</string>
@@ -270,6 +290,11 @@
     <string name="agenda_notify_remind">Remind me before each event</string>
     <string name="agenda_notify_lead">Minutes before</string>
     <string name="agenda_notify_lead_hint">10</string>
+
+    <!-- Clock-style alarm that keeps ringing before an event -->
+    <string name="agenda_alarm_channel">Event alarm</string>
+    <string name="agenda_alarm_title">Alarm: %1$s</string>
+    <string name="agenda_alarm_stop">Stop ringing</string>
 
     <!-- Quick timers ("assuntos rápidos") -->
     <string name="quick_timers">Quick timers</string>
@@ -390,4 +415,18 @@
         Haven't found some strings? There's more at
         https://github.com/FossifyOrg/Commons/tree/master/commons/src/main/res
     -->
+    <string name="add_holiday">Add holiday</string>
+    <string name="holiday_name">Holiday name</string>
+    <string name="holiday_name_required">Give the holiday a name</string>
+    <string name="holiday_date_value">Date: %s</string>
+    <string name="holiday_manual_hint">Holidays created by hand are not removed by the monthly refresh.</string>
+    <string name="holiday_auto_fetch">Fetch Brazilian holidays automatically</string>
+    <string name="holiday_auto_hint">Once a month, the national holidays are downloaded from BrasilAPI. Hand-made ones are kept.</string>
+    <string name="holiday_region_value">Region: Brazil</string>
+    <string name="holiday_last_fetch">Last fetch: %s</string>
+    <string name="holiday_never_fetched">No automatic fetch yet</string>
+    <string name="holiday_fetching">Fetching…</string>
+    <string name="holiday_fetch_now">Fetch now</string>
+    <string name="holiday_fetched">%d holidays updated</string>
+    <string name="holiday_fetch_failed">Could not fetch holidays now</string>
 </resources>

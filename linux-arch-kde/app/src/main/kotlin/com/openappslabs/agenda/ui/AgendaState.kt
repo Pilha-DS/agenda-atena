@@ -19,13 +19,19 @@ package com.openappslabs.agenda.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.openappslabs.agenda.data.holiday.HolidayConfig
+import com.openappslabs.agenda.data.holiday.HolidayPreferences
+import com.openappslabs.agenda.data.holiday.HolidaySync
 import com.openappslabs.agenda.data.model.Event
 import com.openappslabs.agenda.data.model.EventTimes
+import com.openappslabs.agenda.data.model.Holiday
+import com.openappslabs.agenda.data.model.HolidayDraft
 import com.openappslabs.agenda.data.model.QuickTimer
 import com.openappslabs.agenda.data.model.QuickTimerTimes
 import com.openappslabs.agenda.data.notify.NotifyPlan
 import com.openappslabs.agenda.data.notify.NotifyPreferences
 import com.openappslabs.agenda.data.repository.EventRepository
+import com.openappslabs.agenda.data.repository.HolidayRepository
 import com.openappslabs.agenda.data.repository.QuickTimerRepository
 import com.openappslabs.agenda.data.sync.ATENA_SYNC_LOOPBACK
 import com.openappslabs.agenda.data.sync.AgendaSyncEngine
@@ -49,6 +55,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 
 /**
  * State of the window. The composables only read these values and call the
@@ -57,9 +64,12 @@ import java.util.Locale
 class AgendaState(
     private val repository: EventRepository,
     private val timerRepository: QuickTimerRepository,
+    private val holidayRepository: HolidayRepository,
     private val syncEngine: AgendaSyncEngine,
     private val preferences: SyncPreferences,
     private val notifyPreferences: NotifyPreferences,
+    private val holidayPreferences: HolidayPreferences,
+    private val holidaySync: HolidaySync,
     private val windowPreferences: WindowPreferences,
     private val scope: CoroutineScope,
     private val onDataChanged: () -> Unit = {}
@@ -83,6 +93,20 @@ class AgendaState(
         private set
     var dayCounts by mutableStateOf<Map<LocalDate, Int>>(emptyMap())
         private set
+    /**
+     * Events of every day in the grid, in the same order as the day list. The
+     * hover preview on the calendar reads it; the dots only need the size.
+     */
+    var dayEvents by mutableStateOf<Map<LocalDate, List<Event>>>(emptyMap())
+        private set
+    /**
+     * Holidays of the visible grid, by day. They are painted apart from the
+     * events (orange instead of the accent blue) and never appear in counts.
+     */
+    var holidaysByDay by mutableStateOf<Map<LocalDate, List<Holiday>>>(emptyMap())
+        private set
+    var selectedHolidays by mutableStateOf<List<Holiday>>(emptyList())
+        private set
     var timers by mutableStateOf<List<QuickTimer>>(emptyList())
         private set
     /** Which page the window shows: the calendar or the quick timers. */
@@ -97,7 +121,14 @@ class AgendaState(
         private set
     var notifyConfig by mutableStateOf(notifyPreferences.read())
         private set
+    var holidayConfig by mutableStateOf(holidayPreferences.read())
+        private set
+    /** Message of the last holiday fetch (settings dialog), `null` when idle. */
+    var holidayStatus by mutableStateOf<String?>(null)
+        private set
     var editor by mutableStateOf<EventFormValues?>(null)
+        private set
+    var holidayEditor by mutableStateOf<HolidayFormValues?>(null)
         private set
     var syncOpen by mutableStateOf(false)
         private set
@@ -126,7 +157,18 @@ class AgendaState(
         }
 
     val selectedDayLabel: String
-        get() = capitalize(selectedDate.format(dayFormat))
+        get() = dayLabel(selectedDate)
+
+    /** "Quinta-feira, 26 de novembro" — the title of a day, selected or hovered. */
+    fun dayLabel(date: LocalDate): String = capitalize(date.format(dayFormat))
+
+    /** Events of [date] in the visible grid, ordered by start time. */
+    fun eventsOn(date: LocalDate): List<Event> = dayEvents[date].orEmpty()
+
+    /** Holidays of [date] in the visible grid; empty on a normal day. */
+    fun holidaysOn(date: LocalDate): List<Holiday> = holidaysByDay[date].orEmpty()
+
+    fun isHoliday(date: LocalDate): Boolean = holidaysByDay[date].orEmpty().isNotEmpty()
 
     val syncLine: String
         get() {
@@ -174,14 +216,26 @@ class AgendaState(
                     EventTimes.startOfDay(days.first()),
                     EventTimes.endOfDay(days.last())
                 )
-                val counts = days.distinct().associateWith { day ->
-                    gridEvents.count { EventTimes.isOn(it, day) }
+                val perDay = days.distinct().associateWith { day ->
+                    gridEvents.filter { EventTimes.isOn(it, day) }
                 }
-                Triple(events, counts, timerRepository.all())
+                val gridHolidays = holidayRepository.between(days.first(), days.last())
+                DayPage(
+                    events = events,
+                    eventsByDay = perDay,
+                    timers = timerRepository.all(),
+                    holidaysByDay = days.distinct().associateWith { day ->
+                        gridHolidays.filter { it.date == day }
+                    },
+                    holidaysToday = gridHolidays.filter { it.date == date }
+                )
             }
-            selectedEvents = loaded.first
-            dayCounts = loaded.second
-            timers = loaded.third
+            selectedEvents = loaded.events
+            dayEvents = loaded.eventsByDay
+            dayCounts = loaded.eventsByDay.mapValues { (_, events) -> events.size }
+            holidaysByDay = loaded.holidaysByDay
+            selectedHolidays = loaded.holidaysToday
+            timers = loaded.timers
             onDataChanged()
         }
     }
@@ -306,9 +360,83 @@ class AgendaState(
         editor = null
     }
 
+    // ------------------------------------------------------------------
+    // Holidays ("feriados")
+    // ------------------------------------------------------------------
+
+    /** Opens the manual holiday form with the selected day prefilled. */
+    fun newHoliday() {
+        holidayEditor = HolidayFormValues(
+            dateText = selectedDate.format(EventTimes.dateFormat)
+        )
+    }
+
+    fun dismissHolidayEditor() {
+        holidayEditor = null
+    }
+
+    /** Returns a message for the form to show, or `null` when it was created. */
+    fun saveHoliday(values: HolidayFormValues): String? {
+        val name = values.name.trim()
+        if (name.isEmpty()) return Strings.errorHolidayName
+        val date = runCatching {
+            LocalDate.parse(values.dateText.trim(), EventTimes.dateFormat)
+        }.getOrNull() ?: return Strings.errorDate
+
+        holidayRepository.add(HolidayDraft(date = date, name = name))
+        holidayEditor = null
+        selectedDate = date
+        if (YearMonth.from(date) != visibleMonth) visibleMonth = YearMonth.from(date)
+        refresh()
+        return null
+    }
+
+    fun deleteHoliday(holiday: Holiday) {
+        holidayRepository.delete(holiday)
+        refresh()
+    }
+
+    /**
+     * Persisted right away. Turning the automatic fetch on also fetches now:
+     * otherwise the user would only see holidays on the next month.
+     */
+    fun saveHolidaySettings(enabled: Boolean, region: String) {
+        val wasEnabled = holidayConfig.enabled
+        holidayConfig = holidayPreferences.update {
+            it.copy(enabled = enabled, region = region)
+        }
+        if (enabled && !wasEnabled) refreshHolidays()
+    }
+
+    /** The settings "Buscar agora" button, and the first fetch after enabling. */
+    fun refreshHolidays() {
+        if (holidayStatus == Strings.holidayFetching) return
+        holidayStatus = Strings.holidayFetching
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { holidaySync.fetchNow() } }
+                .onSuccess { count ->
+                    holidayConfig = holidayPreferences.read()
+                    holidayStatus = Strings.holidayFetched(count)
+                    refresh()
+                }
+                .onFailure {
+                    holidayConfig = holidayPreferences.read()
+                    holidayStatus = Strings.holidayFetchFailed
+                }
+        }
+    }
+
+    /** Called by the monthly thread after it replaced the holidays. */
+    fun reloadHolidays() {
+        holidayConfig = holidayPreferences.read()
+        refresh()
+    }
+
     fun openSyncSettings() {
         syncConfig = preferences.read()
         notifyConfig = notifyPreferences.read()
+        holidayConfig = holidayPreferences.read()
+        holidayStatus = null
         syncOpen = true
     }
 
@@ -438,10 +566,52 @@ class AgendaState(
 
     fun disconnect() {
         syncConfig = preferences.update {
-            it.copy(serverUrl = "", token = "", cursor = 0L, timerCursor = 0L, lastSyncAt = 0L)
+            it.copy(
+                serverUrl = "",
+                token = "",
+                cursor = 0L,
+                timerCursor = 0L,
+                lastSyncAt = 0L,
+                streamModes = emptySet(),
+                embeddedToken = "",
+                hubStreamUrl = "",
+                hubStreamToken = ""
+            )
         }
         syncState = SyncUiState(configured = false)
         syncOpen = false
+    }
+
+    /**
+     * Saves the direct methods (Atena Protocol v1). `null` means it was applied;
+     * an empty embedded secret is generated here so the switch is never dead.
+     */
+    fun saveStreamMethods(
+        modes: Set<String>,
+        embeddedToken: String,
+        hubStreamUrl: String,
+        hubStreamToken: String
+    ): String? {
+        val normalized = modes.map { it.trim().uppercase() }.toSet()
+        if (normalized.isEmpty()) return Strings.streamNoMethods
+        if ("SERVICE" in normalized && !preferences.read().isConfigured) {
+            return Strings.streamServiceMissing
+        }
+        if ("HUB" in normalized && hubStreamUrl.isBlank()) return Strings.streamErrorHub
+
+        var token = embeddedToken.trim()
+        if ("EMBEDDED" in normalized && token.isEmpty()) token = UUID.randomUUID().toString()
+
+        syncConfig = preferences.update {
+            it.copy(
+                streamModes = normalized,
+                embeddedToken = token,
+                hubStreamUrl = hubStreamUrl.trim(),
+                hubStreamToken = hubStreamToken.trim()
+            )
+        }
+        scope.launch { syncEngine.syncNow() }
+        return null
     }
 
     fun testConnection(url: String, token: String, onResult: (String) -> Unit) {
@@ -534,6 +704,18 @@ class AgendaState(
         return if (rounded.isBefore(time)) LocalTime.of(9, 0) else rounded
     }
 }
+
+/**
+ * Everything one refresh needs, read inside a single IO block: the selected
+ * day's events and holidays, the grid's events and holidays, and the timers.
+ */
+private data class DayPage(
+    val events: List<Event>,
+    val eventsByDay: Map<LocalDate, List<Event>>,
+    val timers: List<QuickTimer>,
+    val holidaysByDay: Map<LocalDate, List<Holiday>>,
+    val holidaysToday: List<Holiday>
+)
 
 /**
  * The 42 days drawn for [month], Sunday first. A month that fits in five weeks

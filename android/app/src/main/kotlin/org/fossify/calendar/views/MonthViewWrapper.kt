@@ -35,6 +35,7 @@ class MonthViewWrapper(
     private var wereViewsAdded = false
     private var isMonthDayView = true
     private var days = ArrayList<DayMonthly>()
+    private var pendingSelectedDayCode: String? = null
     private var inflater: LayoutInflater
     private var binding: MonthViewBinding
     private var dayClickCallback: ((day: DayMonthly) -> Unit)? = null
@@ -55,6 +56,7 @@ class MonthViewWrapper(
                 measureSizes()
                 addClickableBackgrounds()
                 binding.monthView.updateDays(days, isMonthDayView)
+                applyPendingSelection()
             }
         }
     }
@@ -119,6 +121,25 @@ class MonthViewWrapper(
 
         isMonthDayView = !addEvents
         binding.monthView.updateDays(days, isMonthDayView)
+        applyPendingSelection()
+    }
+
+    /**
+     * Marks a day as selected without a tap, so the grid already shows which
+     * day the list below belongs to when the month opens. The highlight is
+     * deferred to after the layout: the canvas that draws it is recreated when
+     * the cell size becomes known.
+     */
+    fun selectDay(dayCode: String) {
+        pendingSelectedDayCode = dayCode
+        applyPendingSelection()
+    }
+
+    private fun applyPendingSelection() {
+        val dayCode = pendingSelectedDayCode ?: return
+        val index = days.indexOfFirst { it.code == dayCode }
+        if (index == -1) return
+        binding.monthView.updateCurrentlySelectedDay(index % COLUMN_COUNT, index / COLUMN_COUNT)
     }
 
     private fun setupHorizontalOffset() {

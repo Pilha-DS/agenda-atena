@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+#
+# atena-notifyd — the session notification server.
+#
+# It answers on org.freedesktop.Notifications (the name plasmashell also wants)
+# and shows every notification through Agenda's own toast, in the top-right
+# corner, instead of the Plasma popup. Apps that talk to libnotify or to the
+# D-Bus interface directly — Electron/Cursor, Chromium/Logseq, vicinae — end up
+# here too, which is exactly what the notify-send shim cannot do.
+#
+# What it keeps from the Plasma service, so replacing it does not lose
+# behaviour:
+#   - actions: the toast draws up to three buttons and clicking one answers
+#     ActionInvoked on the bus, so the app can react ("Open Cursor");
+#   - Do Not Disturb: while the flag is on, nothing is shown, everything is
+#     still recorded in the history (`atena-notify dnd on|off|toggle`);
+#   - history: every notification goes to ~/.local/share/atena-notify/history.jsonl
+#     (`atena-notify history`);
+#   - CloseNotification, replaces_id and the NotificationClosed reasons.
+#
+# Stability: the name is queued, not stolen. While plasmashell is running it
+# keeps answering; as soon as it restarts this process owns the name, and if
+# this process dies the bus hands the name back to the next one in the queue
+# (plasmashell), so notifications keep working.
+#
+# The toast itself lives in the Agenda app. The contract is files:
+#   ~/.config/agenda/ipc-dir  -> directory the app publishes
+#     notify/<id>.json        <- a notification for the app to draw
+#     notify-out/<id>.<key>   -> what the app did with it
+# This process never draws anything, so a restart of the app only costs the
+# toast currently on screen.
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+
+import dbus
+import dbus.service
+import dbus.mainloop.glib
+from gi.repository import GLib
+
+NAME = "org.freedesktop.Notifications"
+PATH = "/org/freedesktop/Notifications"
+IFACE = "org.freedesktop.Notifications"
+
+CONFIG_HOME = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"))
+STATE_HOME = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"))
+DATA_HOME = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"))
+
+DND_FILE = os.path.join(CONFIG_HOME, "atena-notify", "dnd")
+HISTORY_DIR = os.path.join(DATA_HOME, "atena-notify")
+HISTORY_FILE = os.path.join(HISTORY_DIR, "history.jsonl")
+
+DEFAULT_TIMEOUT_MS = 4_000
+ACTION_TIMEOUT_MS = 9_000
+MAX_TIMEOUT_MS = 30_000
+MAX_HISTORY = 500
+
+CLOSED_KEY = "__closed"
+RESULT_POLL_MS = 200
+
+# D-Bus close reasons, as in the specification.
+REASON_EXPIRED = 1
+REASON_DISMISSED = 2
+REASON_CLOSED = 3
+
+
+def log(message):
+    print("atena-notifyd: %s" % message, file=sys.stderr, flush=True)
+
+
+def read_first_line(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.readline().strip()
+    except OSError:
+        return ""
+
+
+def ipc_dir():
+    """The directory the Agenda app published, with the same fallbacks it uses."""
+    published = read_first_line(os.path.join(CONFIG_HOME, "agenda", "ipc-dir"))
+    if published and os.path.isdir(published):
+        return published
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isdir(runtime):
+        return os.path.join(runtime, "agenda")
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "agenda", "run")
+
+
+def dnd_enabled():
+    return read_first_line(DND_FILE) == "1"
+
+
+def write_atomic(path, content):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    temp = os.path.join(directory, ".%s.%d.tmp" % (os.path.basename(path), os.getpid()))
+    with open(temp, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    os.replace(temp, path)
+
+
+def result_name(notification_id, key):
+    return "%d.%s" % (notification_id, urllib.parse.quote(key, safe=""))
+
+
+def append_history(entry):
+    os.makedirs(HISTORY_DIR, exist_ok=True)
+    with open(HISTORY_FILE, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as handle:
+            lines = handle.readlines()
+        if len(lines) > MAX_HISTORY:
+            with open(HISTORY_FILE, "w", encoding="utf-8") as handle:
+                handle.writelines(lines[-MAX_HISTORY:])
+    except OSError:
+        pass
+    # Best-effort mirror to Atena Sync (PC ↔ phone). The daemon also tails
+    # history.jsonl; this push only cuts latency when the sync is already up.
+    forward_to_atena_sync(entry)
+
+
+def forward_to_atena_sync(entry):
+    app = str(entry.get("app") or "").strip()
+    if app.lower().startswith("atena sync"):
+        return
+    title = str(entry.get("title") or "").strip()
+    body = str(entry.get("body") or "").strip()
+    if not title and not body:
+        return
+    token = ""
+    try:
+        import sqlite3
+
+        db_path = os.path.join(DATA_HOME, "atena-sync", "atena-sync.db")
+        if os.path.isfile(db_path):
+            conn = sqlite3.connect(db_path)
+            try:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key = ?", ("auth_token",)
+                ).fetchone()
+                if row:
+                    token = str(row[0] or "")
+            finally:
+                conn.close()
+    except Exception:
+        token = ""
+    if not token:
+        return
+    payload = {
+        "sourceKey": "desktop:%s" % entry.get("id", ""),
+        "appId": app or "desktop",
+        "appName": app or "Desktop",
+        "title": title,
+        "body": body,
+        "urgency": 2 if entry.get("urgent") else 1,
+        "originName": os.uname().nodename if hasattr(os, "uname") else "",
+    }
+    try:
+        import urllib.request
+
+        req = urllib.request.Request(
+            "http://127.0.0.1:18765/v1/notifications/publish",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer %s" % token,
+            },
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.8).close()
+    except Exception:
+        pass
+
+
+class Pending:
+    __slots__ = ("id", "app_name", "title", "body", "urgent", "actions", "timeout_ms", "shown_at", "timer")
+
+    def __init__(self, notification_id, app_name, title, body, urgent, actions, timeout_ms):
+        self.id = notification_id
+        self.app_name = app_name
+        self.title = title
+        self.body = body
+        self.urgent = urgent
+        self.actions = actions
+        self.timeout_ms = timeout_ms
+        self.shown_at = time.time()
+        self.timer = None
+
+
+class NotificationServer(dbus.service.Object):
+    def __init__(self, bus):
+        # The name is queued, never stolen: plasmashell does not give it up
+        # while it runs, so this process waits in line and takes over as soon
+        # as the shell releases it. `allow_replacement` must stay False —
+        # plasmashell asks for the name with REPLACE_EXISTING, and allowing it
+        # would let the shell take the name back a second after we got it.
+        bus_name = dbus.service.BusName(
+            NAME, bus, allow_replacement=False, replace_existing=True, do_not_queue=False
+        )
+        super().__init__(bus_name, PATH)
+        self.bus = bus
+        self.next_id = 1
+        self.pending = {}
+        self.last_prewarm = 0.0
+
+    # ---- helpers ---------------------------------------------------------
+
+    def toast_dir(self):
+        return os.path.join(ipc_dir(), "notify")
+
+    def out_dir(self):
+        return os.path.join(ipc_dir(), "notify-out")
+
+    def schedule_close(self, entry, reason):
+        def fire():
+            entry.timer = None
+            self.finish(entry.id, reason, emit_closed=True)
+            return False
+
+        entry.timer = GLib.timeout_add(max(200, entry.timeout_ms), fire)
+
+    def finish(self, notification_id, reason, emit_closed):
+        entry = self.pending.pop(notification_id, None)
+        if entry is None:
+            return
+        if entry.timer is not None:
+            GLib.source_remove(entry.timer)
+            entry.timer = None
+        try:
+            os.unlink(os.path.join(self.toast_dir(), "%d.json" % notification_id))
+        except OSError:
+            pass
+        if emit_closed:
+            self.NotificationClosed(dbus.UInt32(notification_id), dbus.UInt32(reason))
+
+    def ensure_app(self):
+        """Starts Agenda hidden if it is not running, at most once in a while."""
+        now = time.time()
+        if now - self.last_prewarm < 10:
+            return
+        self.last_prewarm = now
+        helper = os.path.join(os.path.expanduser("~"), ".local", "bin", "agenda-toggle")
+        if not os.access(helper, os.X_OK):
+            return
+        try:
+            subprocess.Popen(
+                [helper, "prewarm"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError:
+            pass
+
+    # ---- org.freedesktop.Notifications -----------------------------------
+
+    @dbus.service.method(IFACE, in_signature="", out_signature="as")
+    def GetCapabilities(self):
+        # `actions` is what makes Electron/Chromium send the buttons they want
+        # in the toast. Nothing here is advertised that is not implemented:
+        # there is no body-markup (the card draws plain text) and no
+        # persistence (every card closes on its own).
+        return dbus.Array(["actions", "body"], signature="s")
+
+    @dbus.service.method(IFACE, in_signature="", out_signature="ssss")
+    def GetServerInformation(self):
+        return ("atena-notify", "Open Apps Labs", "1.0", "1.2")
+
+    @dbus.service.method(IFACE, in_signature="susssasa{sv}i", out_signature="u")
+    def Notify(self, app_name, replaces_id, app_icon, summary, body, actions, hints, expire_timeout):
+        title = str(summary or "").strip()
+        text = str(body or "").strip()
+        if not title and not text:
+            return dbus.UInt32(0)
+
+        if replaces_id:
+            # The client is updating a notification it already owns: the old
+            # card is replaced in place, and the old id stops existing.
+            self.finish(int(replaces_id), REASON_CLOSED, emit_closed=True)
+
+        notification_id = self.next_id
+        self.next_id += 1
+
+        return self.publish(notification_id, str(app_name or ""), title, text, actions, hints, expire_timeout)
+
+    def publish(self, notification_id, app_name, title, text, actions, hints, expire_timeout):
+        urgency = 1
+        try:
+            if "urgency" in hints:
+                urgency = int(hints["urgency"])
+        except (TypeError, ValueError):
+            urgency = 1
+        urgent = urgency >= 2
+
+        labels = []
+        for index in range(0, len(actions) - 1, 2):
+            key = str(actions[index])
+            label = str(actions[index + 1])
+            if key and label and len(labels) < 3:
+                labels.append({"key": key, "label": label})
+
+        default_timeout = ACTION_TIMEOUT_MS if labels else DEFAULT_TIMEOUT_MS
+        try:
+            requested = int(expire_timeout)
+        except (TypeError, ValueError):
+            requested = -1
+        timeout_ms = default_timeout if requested < 0 else requested
+        if timeout_ms == 0 or timeout_ms > MAX_TIMEOUT_MS:
+            timeout_ms = MAX_TIMEOUT_MS
+
+        entry = Pending(notification_id, app_name, title, text, urgent, labels, timeout_ms)
+        self.pending[notification_id] = entry
+
+        append_history(
+            {
+                "id": notification_id,
+                "app": app_name,
+                "title": title,
+                "body": text,
+                "urgent": urgent,
+                "actions": labels,
+                "shownAt": time.time(),
+                "suppressed": dnd_enabled(),
+            }
+        )
+
+        if dnd_enabled():
+            # Do Not Disturb: kept in the history, nothing on screen.
+            self.schedule_close(entry, REASON_EXPIRED)
+            return dbus.UInt32(notification_id)
+
+        payload = {
+            "id": notification_id,
+            "title": title,
+            "body": text,
+            "urgent": urgent,
+            "timeoutMs": timeout_ms,
+            "actions": labels,
+        }
+        try:
+            write_atomic(
+                os.path.join(self.toast_dir(), "%d.json" % notification_id),
+                json.dumps(payload, ensure_ascii=False),
+            )
+        except OSError as error:
+            log("não consegui enfileirar o toast %d: %s" % (notification_id, error))
+
+        self.ensure_app()
+        self.schedule_close(entry, REASON_EXPIRED)
+        return dbus.UInt32(notification_id)
+
+    @dbus.service.method(IFACE, in_signature="u", out_signature="")
+    def CloseNotification(self, notification_id):
+        self.finish(int(notification_id), REASON_CLOSED, emit_closed=True)
+
+    @dbus.service.signal(IFACE, signature="uu")
+    def NotificationClosed(self, notification_id, reason):
+        pass
+
+    @dbus.service.signal(IFACE, signature="us")
+    def ActionInvoked(self, notification_id, action_key):
+        pass
+
+    # ---- what the app did with the card ----------------------------------
+
+    def drain_results(self):
+        directory = self.out_dir()
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError:
+            return True
+
+        for name in names:
+            if name.startswith("."):
+                # Half-written result (the app writes ".N.key.tmp" and renames):
+                # deleting it now would make the rename lose the answer.
+                continue
+            path = os.path.join(directory, name)
+            try:
+                notification_id, _, encoded = name.partition(".")
+                notification_id = int(notification_id)
+                key = urllib.parse.unquote(encoded)
+            except (TypeError, ValueError):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                continue
+
+            content = ""
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    content = handle.read().strip()
+            except OSError:
+                pass
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+            entry = self.pending.get(notification_id)
+            if entry is None:
+                continue
+            if key == CLOSED_KEY:
+                reason = REASON_DISMISSED if content == "dismissed" else REASON_EXPIRED
+                self.finish(notification_id, reason, emit_closed=True)
+            else:
+                self.finish(notification_id, REASON_DISMISSED, emit_closed=True)
+                self.ActionInvoked(dbus.UInt32(notification_id), dbus.String(key))
+        return True
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+
+    server = NotificationServer(bus)
+    # The app creates these on startup; doing it here too means a notification
+    # that arrives before the app is up still has somewhere to land.
+    for directory in (server.toast_dir(), server.out_dir()):
+        try:
+            os.makedirs(directory, exist_ok=True)
+        except OSError as error:
+            log("não consegui criar %s: %s" % (directory, error))
+    GLib.timeout_add(RESULT_POLL_MS, server.drain_results)
+
+    def on_name_changed(name, old_owner, new_owner):
+        if name != NAME:
+            return
+        if new_owner:
+            log("servindo %s" % NAME)
+        else:
+            log("perdi o nome %s; o próximo da fila assume" % NAME)
+
+    bus.add_signal_receiver(
+        on_name_changed,
+        signal_name="NameOwnerChanged",
+        dbus_interface="org.freedesktop.DBus",
+        bus_name="org.freedesktop.DBus",
+        path="/org/freedesktop/DBus",
+    )
+
+    log("iniciado; dnd=%s ipc=%s" % ("on" if dnd_enabled() else "off", ipc_dir()))
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()
