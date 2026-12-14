@@ -22,17 +22,17 @@ import com.openappslabs.agenda.data.model.QuickTimer
 import com.openappslabs.agenda.data.repository.EventRepository
 import com.openappslabs.agenda.data.repository.QuickTimerRepository
 import com.openappslabs.agenda.platform.Xdg
-import com.openappslabs.atena.sdk.client.AppStreamClient
+import com.openappslabs.atena.sdk.AtenaSync
+import com.openappslabs.atena.sdk.AtenaSyncConfig
 import com.openappslabs.atena.sdk.discovery.JmDnsPeerDiscovery
-import com.openappslabs.atena.sdk.discovery.PeerRegistry
-import com.openappslabs.atena.sdk.engine.AtenaSyncEngine
-import com.openappslabs.atena.sdk.engine.SyncMethods
+import com.openappslabs.atena.sdk.discovery.JvmNetworkFacts
+import com.openappslabs.atena.sdk.engine.EmbeddedBinding
 import com.openappslabs.atena.sdk.engine.SyncMode
 import com.openappslabs.atena.sdk.model.AppStreamDto
-import com.openappslabs.atena.sdk.peer.PeerServer
+import com.openappslabs.atena.sdk.network.NetworkPolicy
 import com.openappslabs.atena.sdk.store.FileBlobStore
 import com.openappslabs.atena.sdk.store.FileStreamStore
-import com.openappslabs.atena.sdk.transport.RemoteAppTransport
+import com.openappslabs.atena.sdk.store.StreamKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -82,7 +82,8 @@ data class StreamRoundResult(
 class AgendaStreams(
     private val repository: EventRepository,
     private val timerRepository: QuickTimerRepository,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onChange: () -> Unit = {}
 ) {
 
     private val json = Json {
@@ -98,10 +99,9 @@ class AgendaStreams(
     private var deviceId: String = "local"
 
     private val mutex = Mutex()
-    private var engine: AtenaSyncEngine? = null
+    private val networkFacts = JvmNetworkFacts()
+    private var engine: AtenaSync? = null
     private var engineSignature: String = ""
-    private var embeddedServer: PeerServer? = null
-    private var embeddedDiscovery: JmDnsPeerDiscovery? = null
 
     suspend fun sync(config: SyncConfig): StreamRoundResult {
         if (!config.hasStreams) return StreamRoundResult(active = false)
@@ -118,8 +118,8 @@ class AgendaStreams(
         // the pull sends this device's snapshot as the new winner and drops
         // every event that only the other side had — the cause of "created on
         // the phone, never showed up on the PC".
-        var changes = active.syncNow()
-        var engineError = streamError(active)
+        var outcome = active.syncNow()
+        var engineError = streamError(outcome)
         var pulled = 0
         active.snapshot(APP_ID, EVENTS_ID)?.let { winner ->
             pulled += applyEvents(winner, pendingEvents, pendingDeletions)
@@ -137,21 +137,31 @@ class AgendaStreams(
             pendingTimerDeletions
         )
         if (published > 0) {
-            changes += active.syncNow()
-            engineError = streamError(active)
+            outcome = active.syncNow()
+            engineError = streamError(outcome)
+        }
+        active.snapshot(APP_ID, EVENTS_ID)?.let { winner ->
+            pulled += applyEvents(winner, pendingEvents, pendingDeletions)
+        }
+        active.snapshot(APP_ID, TIMERS_ID)?.let { winner ->
+            pulled += applyTimers(winner, pendingTimers, pendingTimerDeletions)
         }
 
-        val plan = active.lastTransportPlan
+        val plan = active.lastTransportPlan ?: outcome.transport
         val lane = plan?.selected
-        val laneReason = plan?.takeIf { it.selected == null }?.let { choice ->
-            choice.candidates.firstOrNull()?.blockers?.firstOrNull() ?: "no_lane"
+        val laneReason = if (lane == null) {
+            plan?.takeIf { it.selected == null }?.let { choice ->
+                choice.candidates.firstOrNull()?.blockers?.firstOrNull() ?: "no_lane"
+            } ?: outcome.waitingReason
+        } else {
+            null
         }
 
         return StreamRoundResult(
             active = true,
             published = published,
             pulled = pulled,
-            changes = changes,
+            changes = outcome.changes,
             error = engineError,
             transport = lane,
             transportReason = laneReason
@@ -163,25 +173,25 @@ class AgendaStreams(
      * have converged it, and the daemon replicates the stream on its own. The
      * round only counts as failed when no method got through.
      */
-    private fun streamError(engine: AtenaSyncEngine): String? {
-        val state = engine.state.value
-        return if (state.methods.values.any { it.ok }) null else state.lastError
+    private fun streamError(outcome: com.openappslabs.atena.sdk.SyncOutcome): String? {
+        if (outcome.executed) return outcome.error
+        return outcome.error ?: outcome.waitingReason
+    }
+
+    fun notifyNetworkChanged() {
+        engine?.notifyNetworkChanged()
     }
 
     fun close() {
         engine?.close()
         engine = null
         engineSignature = ""
-        embeddedDiscovery?.close()
-        embeddedDiscovery = null
-        embeddedServer?.close()
-        embeddedServer = null
     }
 
     // --- Publishing ------------------------------------------------------
 
     private suspend fun publishIfNeeded(
-        engine: AtenaSyncEngine,
+        engine: AtenaSync,
         pendingEvents: List<Event>,
         pendingDeletions: List<Deletion>,
         pendingTimers: List<QuickTimer>,
@@ -206,7 +216,8 @@ class AgendaStreams(
                         }
                     )
                 ),
-                syncNow = false
+                syncNow = false,
+                scheduleSync = false
             )
             published += pendingEvents.size + pendingDeletions.size
         }
@@ -226,7 +237,8 @@ class AgendaStreams(
                         }
                     )
                 ),
-                syncNow = false
+                syncNow = false,
+                scheduleSync = false
             )
             published += pendingTimers.size + pendingTimerDeletions.size
         }
@@ -323,80 +335,69 @@ class AgendaStreams(
 
     // --- Method construction and lifecycle ------------------------------
 
-    private suspend fun engineFor(config: SyncConfig): AtenaSyncEngine? = mutex.withLock {
+    private suspend fun engineFor(config: SyncConfig): AtenaSync? = mutex.withLock {
         val modes = config.streamModes
             .mapNotNull { runCatching { SyncMode.valueOf(it.trim().uppercase()) }.getOrNull() }
             .toSet()
         if (modes.isEmpty()) return@withLock null
 
         val signature = signature(config, modes)
-        engine?.let { if (signature == engineSignature) return@withLock it }
+        engine?.takeIf { signature == engineSignature }?.let { return@withLock it }
         closeLocked()
 
-        val methods = buildMap {
-            if (SyncMode.EMBEDDED in modes) {
-                val token = config.embeddedToken
-                if (token.isNotBlank()) {
-                    val name = config.deviceName.ifBlank { "Agenda" }
-                    val server = PeerServer(
-                        port = EMBEDDED_PORT,
-                        store = store,
-                        blobs = blobs,
-                        tokenValidator = { it == token },
-                        deviceId = config.deviceId,
-                        deviceName = name
-                    )
-                    server.start()
-                    embeddedServer = server
-                    val registry = PeerRegistry()
-                    val discovery = JmDnsPeerDiscovery(
-                        deviceId = config.deviceId,
-                        deviceName = name,
-                        port = server.actualPort,
+        val name = config.deviceName.ifBlank { "Agenda" }
+        val binding = if (SyncMode.EMBEDDED in modes && config.embeddedToken.isNotBlank()) {
+            EmbeddedBinding(
+                port = EMBEDDED_PORT,
+                token = config.embeddedToken,
+                deviceName = name,
+                blobs = blobs,
+                discovery = { deviceId, deviceName, port, registry ->
+                    JmDnsPeerDiscovery(
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        port = port,
                         registry = registry
                     )
-                    discovery.start()
-                    embeddedDiscovery = discovery
-                    val transport = RemoteAppTransport(
-                        id = "lan",
-                        client = AppStreamClient(),
-                        token = { token }
-                    )
-                    put(
-                        SyncMode.EMBEDDED,
-                        SyncMethods.embedded(registry, store, listOf(transport))
-                    )
                 }
-            }
-            if (SyncMode.SERVICE in modes && config.serverUrl.isNotBlank() && config.token.isNotBlank()) {
-                put(
-                    SyncMode.SERVICE,
-                    SyncMethods.service(
-                        baseUrl = { config.serverUrl },
-                        token = { config.token },
-                        store = store
-                    )
-                )
-            }
-            if (SyncMode.HUB in modes && config.hubStreamUrl.isNotBlank()) {
-                put(
-                    SyncMode.HUB,
-                    SyncMethods.hub(
-                        baseUrl = { config.hubStreamUrl },
-                        token = { config.hubStreamToken },
-                        store = store
-                    )
-                )
-            }
+            )
+        } else {
+            null
         }
-        if (methods.isEmpty()) return@withLock null
 
-        val created = AtenaSyncEngine(
-            local = store,
-            methods = methods,
-            deviceId = config.deviceId,
-            scope = scope
+        val created = AtenaSync(
+            config = AtenaSyncConfig(
+                appId = APP_ID,
+                deviceId = config.deviceId.ifBlank { "local" },
+                deviceName = name,
+                enabledModes = modes,
+                networkPolicy = NetworkPolicy.WIFI_ONLY,
+                serviceBaseUrl = config.serverUrl,
+                serviceToken = config.token,
+                hubBaseUrl = config.hubStreamUrl,
+                hubToken = config.hubStreamToken,
+                streams = setOf(
+                    StreamKey(APP_ID, EVENTS_ID),
+                    StreamKey(APP_ID, TIMERS_ID)
+                )
+            ),
+            baseStore = store,
+            networkFacts = networkFacts,
+            embeddedBinding = binding
         )
+        created.registerStream(APP_ID, EVENTS_ID) { stream ->
+            applyEvents(stream, repository.pendingEvents(), repository.pendingDeletions())
+            onChange()
+        }
+        created.registerStream(APP_ID, TIMERS_ID) { stream ->
+            applyTimers(
+                stream,
+                timerRepository.pendingTimers(),
+                timerRepository.pendingDeletions()
+            )
+            onChange()
+        }
+        created.start()
         engine = created
         engineSignature = signature
         created
@@ -406,10 +407,6 @@ class AgendaStreams(
         engine?.close()
         engine = null
         engineSignature = ""
-        embeddedDiscovery?.close()
-        embeddedDiscovery = null
-        embeddedServer?.close()
-        embeddedServer = null
     }
 
     private fun signature(config: SyncConfig, modes: Set<SyncMode>): String = buildString {

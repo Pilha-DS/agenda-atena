@@ -298,7 +298,7 @@ fun SyncSettingsDialog(
                 )
                 if (streamTransport != null) {
                     Text(
-                        text = Strings.streamLane + streamTransport,
+                        text = Strings.streamLane + com.openappslabs.atena.sdk.selection.transportLabel(streamTransport),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )

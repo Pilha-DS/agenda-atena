@@ -352,7 +352,10 @@ class AgendaSyncActivity : SimpleActivity() {
     private fun renderResult(result: AgendaSyncResult, showResult: Boolean) {
         val lane = when {
             result.streamTransport != null ->
-                getString(R.string.agenda_sync_stream_lane, result.streamTransport)
+                getString(
+                    R.string.agenda_sync_stream_lane,
+                    com.openappslabs.atena.sdk.selection.transportLabel(result.streamTransport)
+                )
             result.streamTransportReason != null ->
                 getString(R.string.agenda_sync_stream_blocked, result.streamTransportReason)
             else -> null

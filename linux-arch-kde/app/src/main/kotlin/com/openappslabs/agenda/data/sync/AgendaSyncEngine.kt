@@ -98,7 +98,7 @@ class AgendaSyncEngine(
     private val busJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /** Atena Protocol v1: embedded, service and hub over universal snapshots. */
-    private val streams = AgendaStreams(repository, timerRepository, scope)
+    private val streams = AgendaStreams(repository, timerRepository, scope, onChange)
 
     /** CONFLATED: a burst of saves becomes one push. */
     private val triggers = MutableSharedFlow<Unit>(
@@ -125,6 +125,13 @@ class AgendaSyncEngine(
             val config = preferences.read()
             if (config.isConfigured || config.hasStreams) runSync()
             while (isActive) {
+                // Universal streams are owned by the unified SDK facade's
+                // event-driven coordinator; the app no longer runs a fixed
+                // pull timer while stream modes are active. Local changes and
+                // manual requests still arrive through [triggers].
+                if (preferences.read().hasStreams) {
+                    kotlinx.coroutines.awaitCancellation()
+                }
                 delay(PERIODIC_SYNC_MS)
                 runSync()
             }

@@ -88,9 +88,17 @@ class AgendaSyncWorker(
                         .onFailure { Log.w(TAG, "fast-loop startup sync failed", it) }
                 }
                 while (isActive) {
-                    delay(AGENDA_SYNC_INTERVAL_MS)
                     val current = appContext.config
-                    if (!current.agendaSyncConfigured && !current.agendaStreamsActive) continue
+                    if (current.agendaStreamsActive) {
+                        // Universal streams are driven by the unified SDK
+                        // facade (events, local edits, network changes and a
+                        // light adaptive reconcile). No fixed pull timer runs
+                        // here while stream modes are active.
+                        delay(60_000)
+                        continue
+                    }
+                    delay(AGENDA_SYNC_INTERVAL_MS)
+                    if (!current.agendaSyncConfigured) continue
                     runCatching { AgendaSyncEngine.sync(appContext) }
                         .onFailure { Log.w(TAG, "fast-loop sync failed", it) }
                 }
