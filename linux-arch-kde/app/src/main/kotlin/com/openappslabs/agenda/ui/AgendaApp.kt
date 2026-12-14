@@ -181,7 +181,7 @@ private fun DaySection(state: AgendaState, modifier: Modifier) {
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
                         )
                     }
-                    items(state.selectedEvents, key = { it.uuid }) { event ->
+                    items(state.selectedEvents, key = { "${it.uuid}@${it.startTime}" }) { event ->
                         EventRow(event, onClick = { state.edit(event) })
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 18.dp),

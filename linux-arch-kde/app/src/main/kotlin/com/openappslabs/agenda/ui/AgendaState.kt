@@ -353,7 +353,9 @@ class AgendaState(
     }
 
     fun edit(event: Event) {
-        editor = EventForm.valuesFrom(event)
+        // An occurrence carries its series' uuid but the occurrence's times: the
+        // editor opens the stored series, so a save applies to every occurrence.
+        editor = EventForm.valuesFrom(repository.find(event.uuid) ?: event)
     }
 
     fun dismissEditor() {

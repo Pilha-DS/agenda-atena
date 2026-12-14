@@ -35,7 +35,15 @@ data class Event(
     val color: String = "",
     val createdTime: Long = 0L,
     val updatedTime: Long = 0L,
-    val needsSync: Boolean = true
+    val needsSync: Boolean = true,
+    /** Repeat interval in seconds (0 = single event), the phone's field. */
+    val repeatInterval: Int = 0,
+    /** Weekday bitmask (Monday = bit 0) or the monthly/yearly day rule. */
+    val repeatRule: Int = 0,
+    /** Last allowed occurrence start, in seconds; 0 repeats forever. */
+    val repeatLimit: Long = 0L,
+    /** `YYYYMMdd` day codes skipped by the series. */
+    val exceptions: List<String> = emptyList()
 )
 
 /** What an event editor hands to the repository. Null [uuid] means "new". */
@@ -47,7 +55,11 @@ data class EventDraft(
     val startTime: Long,
     val endTime: Long,
     val allDay: Boolean = false,
-    val color: String = ""
+    val color: String = "",
+    val repeatInterval: Int = 0,
+    val repeatRule: Int = 0,
+    val repeatLimit: Long = 0L,
+    val exceptions: List<String> = emptyList()
 )
 
 /** A deletion waiting to be pushed, kept even after the row is gone. */

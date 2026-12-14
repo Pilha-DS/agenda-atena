@@ -75,6 +75,14 @@ interface QuickTimersDao {
     @Query("UPDATE quick_timer_tombstones SET published = 1 WHERE uuid IN (:uuids)")
     fun markTombstonesPublished(uuids: List<String>)
 
+    /** A tombstone the winning snapshot does not carry has to travel again. */
+    @Query("UPDATE quick_timer_tombstones SET published = 0 WHERE uuid IN (:uuids)")
+    fun markTombstonesUnpublished(uuids: List<String>)
+
+    /** Timers the winning snapshot does not carry go back out on the next push. */
+    @Query("UPDATE quick_timers SET needs_sync = 1 WHERE uuid IN (:uuids)")
+    fun markTimersPending(uuids: List<String>)
+
     @Query("DELETE FROM quick_timer_tombstones WHERE uuid IN (:uuids)")
     fun deleteTombstones(uuids: List<String>)
 

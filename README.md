@@ -26,7 +26,8 @@ A sincronização é opcional e configurada dentro do app, em **Ajustes → Sinc
 - Os **assuntos rápidos** andam em stream separado, em `POST /api/v1/tools/agenda/timers/sync` (veja [Assuntos rápidos](#assuntos-rápidos)).
 - No Android o envio é disparado pelas edições (com debounce), a cada 30 minutos e pelo botão **Sincronizar agora**; com o hub configurado o ícone de atualizar aparece na barra da agenda, e o gesto de puxar para baixo também sincroniza.
 - No desktop o rodapé tem **Sincronizar**, a janela de ajustes tem **Sincronizar agora** e o `↻` no cabeçalho do calendário faz o mesmo; o widget do Plasma tem o botão de refresh na própria lista.
-- Ficam de fora os eventos recorrentes, as ocorrências filhas, as tarefas e os eventos de calendários CalDAV ou importados de ICS: esses já têm o próprio mecanismo de sync, e o hub não representa recorrência.
+- Entram **eventos, tarefas e eventos importados de ICS**; os eventos **repetidos** viajam como um único evento, com `repeatInterval`, `repeatRule`, `repeatLimit` e `exceptions` (os mesmos campos do Fossify Calendar), e cada lado expande as ocorrências ao mostrar o dia.
+- Ficam de fora as **ocorrências filhas** de uma série (a edição de uma ocorrência viaja como `repetitionExceptions` do pai) e os eventos de calendários **CalDAV**, que já têm o próprio mecanismo de sync.
 
 ## Assuntos rápidos
 

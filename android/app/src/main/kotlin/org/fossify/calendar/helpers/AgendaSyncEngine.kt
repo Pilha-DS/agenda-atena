@@ -874,9 +874,21 @@ object AgendaSyncEngine {
                     winnerTimers.deletions.map { it.uuid }.toSet(),
                     confirmMissing = false
                 )
-                events to timers
+
+                // The pull only confirms what the winning snapshot carries. A
+                // device that used the legacy channel before has its rows marked
+                // as already synced, so nothing looks "pending" even though the
+                // stream never received them. Flag them here so the snapshot
+                // published below is the union instead of the winner alone.
+                StreamApplied(
+                    events = events,
+                    timers = timers,
+                    eventsDiverged = markEventsMissingFromWinner(database, winnerEvents),
+                    timersDiverged = markTimersMissingFromWinner(database, winnerTimers)
+                )
             }
-            val (eventResult, timerResult) = applied
+            val eventResult = applied.events
+            val timerResult = applied.timers
 
             eventResult.updatedEvents.forEach { appContext.scheduleNextEventReminder(it, false) }
             if (eventResult.touched) appContext.updateWidgets()
@@ -885,8 +897,10 @@ object AgendaSyncEngine {
 
             // The rows now carry both sides, so the snapshot published here is
             // the union and cannot lose what the other device had.
-            val eventsNeedPublish = eventsDirty || engine.snapshot(APP_ID, EVENTS_ID) == null
-            val timersNeedPublish = timersDirty || engine.snapshot(APP_ID, TIMERS_ID) == null
+            val eventsNeedPublish = eventsDirty || applied.eventsDiverged ||
+                engine.snapshot(APP_ID, EVENTS_ID) == null
+            val timersNeedPublish = timersDirty || applied.timersDiverged ||
+                engine.snapshot(APP_ID, TIMERS_ID) == null
             if (eventsNeedPublish) {
                 database.withTransaction {
                     engine.publish(
@@ -911,6 +925,11 @@ object AgendaSyncEngine {
             }
             if (eventsNeedPublish || timersNeedPublish) {
                 engine.syncNow()
+                Log.i(
+                    TAG,
+                    "published events=${eventsOutgoing.events.size} " +
+                        "timers=${timersOutgoing.timers.size} pulled=${eventResult.updatedEvents.size}"
+                )
             }
 
             val plan = engine.lastTransportPlan
@@ -939,6 +958,79 @@ object AgendaSyncEngine {
                 errorDetail = error.message
             )
         }
+    }
+
+    /**
+     * Marks local events the winning snapshot does not carry (or carries an
+     * older version of) as pending so they still go out. A device coming from
+     * the legacy channel has every row acknowledged, so without this its own
+     * events would never enter the stream after the switch — the snapshot
+     * would keep the winner alone.
+     */
+    private fun markEventsMissingFromWinner(
+        database: EventsDatabase,
+        winner: AgendaSyncResponse
+    ): Boolean {
+        val syncDao = database.AgendaSyncDao()
+        val eventsDao = database.EventsDao()
+        val remote = winner.events.associateBy { it.uuid }
+        var diverged = false
+
+        for (link in syncDao.getAll()) {
+            val local = eventsDao.getEventOrTaskWithId(link.eventId) ?: continue
+            if (local.id == null || !local.isSyncable()) continue
+            val remoteEvent = remote[link.uuid]
+            if (remoteEvent == null || remoteEvent.updatedTime < local.lastUpdated) {
+                if (link.syncedTime >= local.lastUpdated) {
+                    syncDao.insertLink(link.copy(syncedTime = 0L))
+                }
+                diverged = true
+            }
+        }
+
+        val remoteDeletions = winner.deletions.associateBy { it.uuid }
+        val missing = syncDao.getTombstones().filter { tombstone ->
+            val remoteDeletion = remoteDeletions[tombstone.uuid]
+            remoteDeletion == null || remoteDeletion.deletedAt < tombstone.deletedAt
+        }
+        if (missing.isNotEmpty()) {
+            syncDao.markTombstonesUnpublished(missing.map { it.uuid })
+            diverged = true
+        }
+        return diverged
+    }
+
+    /** Same rule as [markEventsMissingFromWinner], for the quick timers. */
+    private fun markTimersMissingFromWinner(
+        database: EventsDatabase,
+        winner: AgendaTimerSyncResponse
+    ): Boolean {
+        val dao = database.QuickTimersDao()
+        val remote = winner.timers.associateBy { it.uuid }
+        var diverged = false
+        val pending = ArrayList<String>()
+
+        for (local in dao.getAll()) {
+            val remoteTimer = remote[local.uuid]
+            if (remoteTimer == null || remoteTimer.updatedTime < local.updatedTime) {
+                if (!local.needsSync) pending.add(local.uuid)
+                diverged = true
+            }
+        }
+        if (pending.isNotEmpty()) {
+            dao.markTimersPending(pending)
+        }
+
+        val remoteDeletions = winner.deletions.associateBy { it.uuid }
+        val missing = dao.getTombstones().filter { tombstone ->
+            val remoteDeletion = remoteDeletions[tombstone.uuid]
+            remoteDeletion == null || remoteDeletion.deletedAt < tombstone.deletedAt
+        }
+        if (missing.isNotEmpty()) {
+            dao.markTombstonesUnpublished(missing.map { it.uuid })
+            diverged = true
+        }
+        return diverged
     }
 
     private fun eventsSnapshot(database: EventsDatabase): JsonElement {
@@ -1161,10 +1253,15 @@ object AgendaSyncEngine {
         streamServer = null
     }
 
-    private fun Event.isSyncable(): Boolean = type == TYPE_EVENT &&
-        parentId == 0L &&
-        repeatInterval == 0 &&
-        source == SOURCE_SIMPLE_CALENDAR &&
+    /**
+     * A row that belongs in the universal stream. Tasks are included on purpose:
+     * the phone's calendar shows them next to the events, and the Linux app has
+     * to show the same day. Only holidays stay out, because each device builds
+     * its own from its region, and series exceptions, which travel inside the
+     * parent's `repetitionExceptions`.
+     */
+    private fun Event.isSyncable(): Boolean = parentId == 0L &&
+        (source == SOURCE_SIMPLE_CALENDAR || source == SOURCE_IMPORTED_ICS) &&
         !importId.startsWith(MANAGED_HOLIDAY_PREFIX) &&
         !importId.startsWith(BRASILAPI_HOLIDAY_API_PREFIX) &&
         !importId.startsWith(BRASILAPI_HOLIDAY_MANUAL_PREFIX)
@@ -1191,6 +1288,14 @@ object AgendaSyncEngine {
     private data class Applied(
         val touched: Boolean,
         val updatedEvents: List<Event>
+    )
+
+    private data class StreamApplied(
+        val events: Applied,
+        val timers: TimerApplied,
+        /** The winning snapshot does not carry every local row; publish the union. */
+        val eventsDiverged: Boolean,
+        val timersDiverged: Boolean
     )
 
     private data class TimerOutgoing(

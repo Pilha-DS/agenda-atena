@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.openappslabs.agenda.data.model.Recurrence
 import com.openappslabs.agenda.ui.i18n.Strings
 
 /**
@@ -64,6 +65,7 @@ fun EventEditorDialog(
     var allDay by remember(initial) { mutableStateOf(initial.allDay) }
     var location by remember(initial) { mutableStateOf(initial.location) }
     var description by remember(initial) { mutableStateOf(initial.description) }
+    var repeatInterval by remember(initial) { mutableStateOf(initial.repeatInterval) }
     var error by remember(initial) { mutableStateOf<String?>(null) }
 
     fun currentValues() = EventFormValues(
@@ -74,7 +76,9 @@ fun EventEditorDialog(
         endText = endText,
         allDay = allDay,
         location = location,
-        description = description
+        description = description,
+        repeatInterval = repeatInterval,
+        repeatRule = initial.repeatRule
     )
 
     Box(
@@ -149,6 +153,25 @@ fun EventEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            repeatInterval = nextRepeatInterval(repeatInterval)
+                            error = null
+                        }
+                    ) {
+                        Text("${Strings.repeat}: ${repeatLabel(repeatInterval)}")
+                    }
+                }
+
+                if (repeatInterval > 0) {
+                    Text(
+                        text = Strings.repeatHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
@@ -192,4 +215,26 @@ fun EventEditorDialog(
             }
         }
     }
+}
+
+/** Picker order: off, then the four intervals the phone's editor offers. */
+private val REPEAT_OPTIONS = listOf(
+    0,
+    Recurrence.DAY.toInt(),
+    Recurrence.WEEK.toInt(),
+    Recurrence.MONTH.toInt(),
+    Recurrence.YEAR.toInt()
+)
+
+private fun nextRepeatInterval(current: Int): Int {
+    val index = REPEAT_OPTIONS.indexOf(current)
+    return REPEAT_OPTIONS[(index + 1).mod(REPEAT_OPTIONS.size)]
+}
+
+private fun repeatLabel(interval: Int): String = when {
+    interval <= 0 -> Strings.repeatNever
+    interval % Recurrence.YEAR == 0 -> Strings.repeatYearly
+    interval % Recurrence.MONTH == 0 -> Strings.repeatMonthly
+    interval % Recurrence.WEEK == 0 -> Strings.repeatWeekly
+    else -> Strings.repeatDaily
 }

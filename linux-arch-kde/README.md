@@ -165,6 +165,8 @@ O app é **local-first**: sem servidor configurado, tudo funciona e fica no SQLi
 - exclusões como **tombstones duráveis**: a exclusão não é enviada uma vez e esquecida, ela continua viajando em todo snapshot que o dispositivo publica (serve para o outro lado que estava offline e ainda não sabia da exclusão);
 - cursor próprio da Agenda (`agenda_sync_seq` no servidor), separado do cursor das notas.
 
+**Eventos repetidos** viajam como um único evento, com os mesmos campos do Fossify Calendar: `repeatInterval` (segundos), `repeatRule` (máscara dos dias da semana ou a regra mensal/anual), `repeatLimit` e `exceptions` (`YYYYMMdd` pulados). O desktop guarda a série como uma linha só e expande as ocorrências ao consultar um intervalo — por isso a lista do dia, o grid, o widget e os lembretes mostram cada ocorrência, e editar ou apagar age sobre a série inteira. As **tarefas** do celular também viajam: chegam como eventos (o desktop não tem marcação de concluída). **Feriados** não viajam, porque cada aparelho monta os seus pela região.
+
 No campo de URL vale o endereço do servidor (`http://192.168.15.22:18765`, `sync.exemplo.com`). Um endpoint colado da documentação (`…/api/v1/tools/agenda/sync`, `…/v1/setup`) é aceito: o app corta no primeiro trecho de API e usa só a raiz.
 
 Servidor sem a rota de timers (hub antigo) responde 404 nesse stream: os **eventos continuam sincronizando** e o erro não é mostrado como falha de sync; basta atualizar o servidor para os timers voltarem a viajar.

@@ -81,9 +81,17 @@ object EventTimes {
         return event.startTime < to && end > from
     }
 
-    /** "09:30 – 10:15", or "Dia inteiro" for an all-day event. */
+    /** Same rule as [overlaps], for an occurrence that is not a stored row. */
+    fun overlaps(start: Long, end: Long, from: Long, to: Long): Boolean {
+        val endTime = if (end > start) end else start + 1
+        return start < to && endTime > from
+    }
+
+    /** "09:30 – 10:15", "09:30" for a point in time, or "Dia inteiro". */
     fun timeLabel(event: Event): String = when {
         event.allDay -> "Dia inteiro"
+        // A task from the phone is stored as a point in time (end == start).
+        event.endTime <= event.startTime -> startLabel(event)
         else -> "${startLabel(event)} – ${endLabel(event)}"
     }
 

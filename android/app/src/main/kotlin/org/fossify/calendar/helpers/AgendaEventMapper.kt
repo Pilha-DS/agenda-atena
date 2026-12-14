@@ -40,7 +40,11 @@ object AgendaEventMapper {
             allDay = allDay,
             color = colorToHex(event.color),
             createdTime = event.lastUpdated,
-            updatedTime = event.lastUpdated
+            updatedTime = event.lastUpdated,
+            repeatInterval = event.repeatInterval,
+            repeatRule = event.repeatRule,
+            repeatLimit = event.repeatLimit,
+            exceptions = event.repetitionExceptions
         )
     }
 
@@ -50,6 +54,10 @@ object AgendaEventMapper {
         event.description = dto.description
         event.location = dto.location
         event.lastUpdated = dto.updatedTime
+        event.repeatInterval = dto.repeatInterval
+        event.repeatRule = dto.repeatRule
+        event.repeatLimit = dto.repeatLimit
+        event.repetitionExceptions = dto.exceptions
 
         if (dto.allDay) {
             event.flags = event.flags or FLAG_ALL_DAY

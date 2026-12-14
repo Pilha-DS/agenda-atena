@@ -57,10 +57,33 @@ class EventFormTest {
     }
 
     @Test
-    fun end_must_be_after_start() {
+    fun end_must_not_be_before_start() {
         val result = EventForm.build(values(start = "12:00", end = "11:00"))
         assertIs<EventForm.Result.Invalid>(result)
         assertEquals(Strings.errorEndBeforeStart, result.message)
+    }
+
+    @Test
+    fun zero_length_is_accepted_for_a_point_in_time() {
+        val result = EventForm.build(values(start = "12:00", end = "12:00"))
+        assertIs<EventForm.Result.Ok>(result)
+    }
+
+    @Test
+    fun repeat_interval_is_carried_into_the_draft() {
+        val result = EventForm.build(
+            EventFormValues(
+                title = "Consulta",
+                dateText = "13/11/2026",
+                startText = "09:00",
+                endText = "10:00",
+                repeatInterval = 604_800
+            )
+        )
+        assertIs<EventForm.Result.Ok>(result)
+        // 13/11/2026 is a Friday: the weekly mask has only that day set.
+        assertEquals(604_800, result.draft.repeatInterval)
+        assertEquals(1 shl 4, result.draft.repeatRule)
     }
 
     @Test

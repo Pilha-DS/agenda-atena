@@ -20,7 +20,15 @@ data class AgendaSyncEventDto(
     val allDay: Boolean = false,
     val color: String = "",
     val createdTime: Long = 0L,
-    val updatedTime: Long = 0L
+    val updatedTime: Long = 0L,
+    /** Repeat interval in seconds; 0 is a single event. */
+    val repeatInterval: Int = 0,
+    /** Weekday bitmask (Monday = bit 0) or the monthly/yearly day rule. */
+    val repeatRule: Int = 0,
+    /** Last allowed occurrence start, in seconds; 0 repeats forever. */
+    val repeatLimit: Long = 0L,
+    /** `YYYYMMdd` day codes the series skips. */
+    val exceptions: List<String> = emptyList()
 )
 
 data class AgendaSyncDeletionDto(
@@ -87,6 +95,14 @@ fun AgendaSyncEventDto.toJson(): JSONObject = JSONObject().apply {
     put("color", color)
     put("createdTime", createdTime)
     put("updatedTime", updatedTime)
+    put("repeatInterval", repeatInterval)
+    put("repeatRule", repeatRule)
+    put("repeatLimit", repeatLimit)
+    put(
+        "exceptions", JSONArray().apply {
+            exceptions.forEach { put(it) }
+        }
+    )
 }
 
 fun AgendaSyncRequest.toJson(): String = JSONObject().apply {
@@ -117,8 +133,21 @@ fun JSONObject.toEventDto(): AgendaSyncEventDto = AgendaSyncEventDto(
     allDay = optBoolean("allDay"),
     color = optString("color"),
     createdTime = optLong("createdTime"),
-    updatedTime = optLong("updatedTime")
+    updatedTime = optLong("updatedTime"),
+    repeatInterval = optInt("repeatInterval"),
+    repeatRule = optInt("repeatRule"),
+    repeatLimit = optLong("repeatLimit"),
+    exceptions = optJSONArray("exceptions").toStringList()
 )
+
+private fun JSONArray?.toStringList(): List<String> {
+    if (this == null) return emptyList()
+    val values = ArrayList<String>(length())
+    for (index in 0 until length()) {
+        values.add(optString(index))
+    }
+    return values.filter { it.isNotEmpty() }
+}
 
 fun parseSyncResponse(body: String): AgendaSyncResponse {
     val json = JSONObject(body)

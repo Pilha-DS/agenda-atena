@@ -98,7 +98,11 @@ class AgendaDatabase(private val file: Path) {
                 color TEXT NOT NULL DEFAULT '',
                 created_time INTEGER NOT NULL,
                 updated_time INTEGER NOT NULL,
-                needs_sync INTEGER NOT NULL DEFAULT 1
+                needs_sync INTEGER NOT NULL DEFAULT 1,
+                repeat_interval INTEGER NOT NULL DEFAULT 0,
+                repeat_rule INTEGER NOT NULL DEFAULT 0,
+                repeat_limit INTEGER NOT NULL DEFAULT 0,
+                repeat_exceptions TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
             "CREATE INDEX IF NOT EXISTS index_events_range ON events (start_time, end_time)",
@@ -167,6 +171,12 @@ class AgendaDatabase(private val file: Path) {
         // default is 0 so a tombstone from the old behaviour goes out once more.
         addColumnIfMissing(connection, "tombstones", "published", "INTEGER NOT NULL DEFAULT 0")
         addColumnIfMissing(connection, "quick_timer_tombstones", "published", "INTEGER NOT NULL DEFAULT 0")
+        // Repeating events started travelling over the streams after this schema;
+        // an existing table gets the columns here instead of losing the series.
+        addColumnIfMissing(connection, "events", "repeat_interval", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(connection, "events", "repeat_rule", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(connection, "events", "repeat_limit", "INTEGER NOT NULL DEFAULT 0")
+        addColumnIfMissing(connection, "events", "repeat_exceptions", "TEXT NOT NULL DEFAULT ''")
     }
 
     private fun addColumnIfMissing(

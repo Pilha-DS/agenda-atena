@@ -37,6 +37,10 @@ interface AgendaSyncDao {
     @Query("UPDATE agenda_sync_tombstones SET published = 1 WHERE uuid IN (:uuids)")
     fun markTombstonesPublished(uuids: List<String>)
 
+    /** A tombstone the winning snapshot does not carry has to travel again. */
+    @Query("UPDATE agenda_sync_tombstones SET published = 0 WHERE uuid IN (:uuids)")
+    fun markTombstonesUnpublished(uuids: List<String>)
+
     @Query("DELETE FROM agenda_sync_tombstones WHERE uuid = :uuid")
     fun deleteTombstone(uuid: String)
 

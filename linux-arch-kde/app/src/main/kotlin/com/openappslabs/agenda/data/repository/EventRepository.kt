@@ -20,6 +20,7 @@ import com.openappslabs.agenda.data.model.Deletion
 import com.openappslabs.agenda.data.model.Event
 import com.openappslabs.agenda.data.model.EventDraft
 import com.openappslabs.agenda.data.model.EventTimes
+import com.openappslabs.agenda.data.model.Recurrence
 import com.openappslabs.agenda.data.source.AgendaDatabase
 import com.openappslabs.agenda.data.source.execute
 import com.openappslabs.agenda.data.source.query
@@ -42,12 +43,22 @@ class EventRepository(
 ) {
 
     fun eventsBetween(from: Long, to: Long): List<Event> = database.read { connection ->
-        connection.queryList(
-            "$SELECT_EVENT WHERE start_time < ? AND " +
-                "(CASE WHEN end_time > start_time THEN end_time ELSE start_time + 1 END) > ? " +
-                "ORDER BY start_time, is_all_day DESC",
-            to, from, map = ::readEvent
+        val rows = connection.queryList(
+            "$SELECT_EVENT WHERE start_time < ? ORDER BY start_time, is_all_day DESC",
+            to, map = ::readEvent
         )
+        val expanded = ArrayList<Event>(rows.size)
+        for (row in rows) {
+            if (Recurrence.isRepeating(row)) {
+                // One stored row, many visible occurrences: the series stays a
+                // single event on the wire, exactly like on the phone.
+                expanded += Recurrence.expand(row, from, to)
+            } else if (EventTimes.overlaps(row, from, to)) {
+                expanded += row
+            }
+        }
+        expanded.sortWith(compareBy<Event> { it.startTime }.thenByDescending { it.allDay })
+        expanded
     }
 
     fun eventsForDate(date: LocalDate): List<Event> =
@@ -64,6 +75,12 @@ class EventRepository(
     fun save(draft: EventDraft): Event {
         val existing = draft.uuid?.let(::find)
         val now = clock()
+        // A series keeps its rule and exceptions while the interval is unchanged;
+        // switching the interval starts a fresh, coherent rule.
+        val sameRepeat = existing != null && existing.repeatInterval == draft.repeatInterval
+        val repeatRule = if (sameRepeat) existing.repeatRule else draft.repeatRule
+        val repeatLimit = if (sameRepeat) existing.repeatLimit else draft.repeatLimit
+        val exceptions = if (sameRepeat) existing.exceptions else emptyList()
         val event = Event(
             id = existing?.id ?: 0,
             uuid = existing?.uuid ?: UUID.randomUUID().toString(),
@@ -78,26 +95,36 @@ class EventRepository(
             // A save in the same millisecond as the previous one must still win
             // in last-write-wins, so the timestamp only moves forward.
             updatedTime = maxOf(now, (existing?.updatedTime ?: 0L) + 1L),
-            needsSync = true
+            needsSync = true,
+            repeatInterval = draft.repeatInterval,
+            repeatRule = repeatRule,
+            repeatLimit = repeatLimit,
+            exceptions = exceptions
         )
 
+        val encodedExceptions = event.exceptions.joinToString(",")
         database.write { connection ->
             if (existing == null) {
                 connection.execute(
                     "INSERT INTO events(uuid, title, description, location, start_time, end_time, " +
-                        "is_all_day, color, created_time, updated_time, needs_sync) " +
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,1)",
+                        "is_all_day, color, created_time, updated_time, needs_sync, " +
+                        "repeat_interval, repeat_rule, repeat_limit, repeat_exceptions) " +
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)",
                     event.uuid, event.title, event.description, event.location,
                     event.startTime, event.endTime, event.allDay.toInt(), event.color,
-                    event.createdTime, event.updatedTime
+                    event.createdTime, event.updatedTime,
+                    event.repeatInterval, event.repeatRule, event.repeatLimit, encodedExceptions
                 )
             } else {
                 connection.execute(
                     "UPDATE events SET title = ?, description = ?, location = ?, start_time = ?, " +
-                        "end_time = ?, is_all_day = ?, color = ?, updated_time = ?, needs_sync = 1 " +
-                        "WHERE uuid = ?",
+                        "end_time = ?, is_all_day = ?, color = ?, updated_time = ?, needs_sync = 1, " +
+                        "repeat_interval = ?, repeat_rule = ?, repeat_limit = ?, " +
+                        "repeat_exceptions = ? WHERE uuid = ?",
                     event.title, event.description, event.location, event.startTime,
-                    event.endTime, event.allDay.toInt(), event.color, event.updatedTime, event.uuid
+                    event.endTime, event.allDay.toInt(), event.color, event.updatedTime,
+                    event.repeatInterval, event.repeatRule, event.repeatLimit, encodedExceptions,
+                    event.uuid
                 )
             }
             // Editing an event that had been deleted here brings it back.
@@ -195,21 +222,27 @@ class EventRepository(
                         connection.execute("DELETE FROM tombstones WHERE uuid = ?", dto.uuid)
                         connection.execute(
                             "INSERT INTO events(uuid, title, description, location, start_time, " +
-                                "end_time, is_all_day, color, created_time, updated_time, needs_sync) " +
-                                "VALUES(?,?,?,?,?,?,?,?,?,?,0)",
+                                "end_time, is_all_day, color, created_time, updated_time, needs_sync, " +
+                                "repeat_interval, repeat_rule, repeat_limit, repeat_exceptions) " +
+                                "VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)",
                             dto.uuid, dto.title, dto.description, dto.location,
                             dto.startTime, dto.endTime, dto.allDay.toInt(), dto.color,
-                            dto.createdTime, dto.updatedTime
+                            dto.createdTime, dto.updatedTime,
+                            dto.repeatInterval, dto.repeatRule, dto.repeatLimit,
+                            dto.exceptions.joinToString(",")
                         )
                     }
                     SyncMerge.PullAction.UPDATE -> connection.execute(
                         "UPDATE events SET title = ?, description = ?, location = ?, start_time = ?, " +
                             "end_time = ?, is_all_day = ?, color = ?, created_time = ?, " +
-                            "updated_time = ?, needs_sync = 0 WHERE uuid = ?",
+                            "updated_time = ?, needs_sync = 0, repeat_interval = ?, repeat_rule = ?, " +
+                            "repeat_limit = ?, repeat_exceptions = ? WHERE uuid = ?",
                         dto.title, dto.description, dto.location, dto.startTime, dto.endTime,
                         dto.allDay.toInt(), dto.color,
                         minOf(dto.createdTime, local?.createdTime ?: dto.createdTime),
-                        dto.updatedTime, dto.uuid
+                        dto.updatedTime,
+                        dto.repeatInterval, dto.repeatRule, dto.repeatLimit,
+                        dto.exceptions.joinToString(","), dto.uuid
                     )
                     SyncMerge.PullAction.IGNORE -> Unit
                 }
@@ -252,13 +285,21 @@ class EventRepository(
         color = result.getString("color") ?: "",
         createdTime = result.getLong("created_time"),
         updatedTime = result.getLong("updated_time"),
-        needsSync = result.getInt("needs_sync") != 0
+        needsSync = result.getInt("needs_sync") != 0,
+        repeatInterval = result.getInt("repeat_interval"),
+        repeatRule = result.getInt("repeat_rule"),
+        repeatLimit = result.getLong("repeat_limit"),
+        exceptions = decodeExceptions(result.getString("repeat_exceptions"))
     )
+
+    private fun decodeExceptions(raw: String?): List<String> =
+        raw.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
     private companion object {
         const val SELECT_EVENT =
             "SELECT id, uuid, title, description, location, start_time, end_time, is_all_day, " +
-                "color, created_time, updated_time, needs_sync FROM events"
+                "color, created_time, updated_time, needs_sync, repeat_interval, repeat_rule, " +
+                "repeat_limit, repeat_exceptions FROM events"
     }
 }
 

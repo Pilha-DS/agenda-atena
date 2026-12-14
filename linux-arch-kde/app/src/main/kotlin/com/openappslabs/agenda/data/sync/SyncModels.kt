@@ -37,7 +37,15 @@ data class AgendaEventDto(
     val allDay: Boolean = false,
     val color: String = "",
     val createdTime: Long = 0L,
-    val updatedTime: Long = 0L
+    val updatedTime: Long = 0L,
+    /** Repeat interval in seconds; 0 is a single event. */
+    val repeatInterval: Int = 0,
+    /** Weekday bitmask (Monday = bit 0) or the monthly/yearly day rule. */
+    val repeatRule: Int = 0,
+    /** Last allowed occurrence start, in seconds; 0 repeats forever. */
+    val repeatLimit: Long = 0L,
+    /** `YYYYMMdd` day codes the series skips. */
+    val exceptions: List<String> = emptyList()
 )
 
 @Serializable
@@ -114,7 +122,11 @@ fun Event.toSyncDto(): AgendaEventDto = AgendaEventDto(
     allDay = allDay,
     color = color,
     createdTime = createdTime,
-    updatedTime = updatedTime
+    updatedTime = updatedTime,
+    repeatInterval = repeatInterval,
+    repeatRule = repeatRule,
+    repeatLimit = repeatLimit,
+    exceptions = exceptions
 )
 
 fun QuickTimer.toSyncDto(): AgendaTimerDto = AgendaTimerDto(

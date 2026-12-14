@@ -35,6 +35,14 @@ object Strings {
     const val noEventsHint = "Use “Novo evento” para agendar."
     const val allDay = "Dia inteiro"
 
+    const val repeat = "Repetir"
+    const val repeatNever = "Não repete"
+    const val repeatDaily = "Diariamente"
+    const val repeatWeekly = "Semanalmente"
+    const val repeatMonthly = "Mensalmente"
+    const val repeatYearly = "Anualmente"
+    const val repeatHint = "Editar ou apagar vale para a série inteira."
+
     const val title = "Título"
     const val titleHint = "Almoço com a equipe"
     const val date = "Data"
